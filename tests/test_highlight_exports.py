@@ -38,13 +38,13 @@ def _video(path: Path, seconds: int = 30) -> Path:
     return path
 
 
-def _workspace(tmp_path: Path, original: Path) -> Path:
+def _workspace(tmp_path: Path, original: Path, sport: str = "ski") -> Path:
     reports = tmp_path / "reports"
     disc = reports / "discovery-001"
     (disc / A).mkdir(parents=True)
     (disc / A / "source.json").write_text(json.dumps({"sizeBytes": original.stat().st_size}))
     (disc / "sources.json").write_text(json.dumps(
-        [{"sourceSha256": A, "path": str(original), "sport": "ski"}]))
+        [{"sourceSha256": A, "path": str(original), "sport": sport}]))
     ledgers = reports / "owner-ledgers"
     ledgers.mkdir()
     grid = {"version": "klip-owner-grid-ledger-v1", "deckSha256": "d" * 64, "index": 0,
@@ -53,7 +53,7 @@ def _workspace(tmp_path: Path, original: Path) -> Path:
     (ledgers / "roster.json").write_text(json.dumps({
         "version": "klip-outing-roster-v1", "status": "owner_confirmed",
         "outings": [{"outing": "o1", "title": "First chair", "place": "Alta", "trip": "t1",
-                     "sources": [{"sourceSha256": A, "activity": "ski"}]}],
+                     "sources": [{"sourceSha256": A, "activity": sport}]}],
         "trips": {"t1": {"title": "Utah week"}}}))
     return reports
 

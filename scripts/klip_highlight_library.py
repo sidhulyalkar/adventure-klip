@@ -30,9 +30,11 @@ import-answers (append-only owner labels). Camera originals are only read, only 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import os
+from collections import Counter
 from pathlib import Path
 import shutil
 import sys
@@ -45,6 +47,7 @@ from adventure_intelligence import outing_roster as roster
 from adventure_intelligence import owner_labels
 from adventure_intelligence import run_records
 from adventure_intelligence import scanned_recordings
+from adventure_intelligence import snorkel_animals as animals
 from adventure_intelligence import value_pairs
 
 FOLDER = "highlight-library-v1"
@@ -147,8 +150,14 @@ def _library(reports: Path) -> dict:
 
 def cmd_top(args) -> dict:
     library = _library(args.reports)
+    show = (lambda m: f'{_line(m)} #{m["id"]}') if args.ids else _line
+    if args.by_animal:
+        best = animals.best_by_animal(library, sport=args.sport or "snorkeling",
+                                      per_animal=args.limit,
+                                      purposes=("highlight", "keep", "memory", "maybe"))
+        return {animals.NAMES[a]: [show(m) for m in rows] for a, rows in best.items()}
     sports = [args.sport] if args.sport else sorted(library["counts"]["bySport"])
-    return {s: [_line(m) for m in lib.ranked(library, sport=s, limit=args.limit)] for s in sports}
+    return {s: [show(m) for m in lib.ranked(library, sport=s, limit=args.limit)] for s in sports}
 
 
 def media_finder(reports: Path):
@@ -189,59 +198,157 @@ def best_per_sport(library: dict, n: int, tiers: tuple[str, ...]) -> list[dict]:
     return out
 
 
-def cmd_page(args) -> dict:
-    library = _library(args.reports)
-    tiers = tuple(args.tiers)
-    if args.top:
-        library = {**library, "moments": best_per_sport(library, args.top, tiers)}
-    home = Path(args.reports) / FOLDER
-    find = media_finder(args.reports)
-    originals = (hm.Originals(args.reports, args.trusted_source_root)
-                 if args.trusted_source_root else None)
-    pad = int(args.pad_s * 1000)
-    more_pad = int(args.more_pad_s * 1000)
-    missing: dict[str, str] = {}
-    clips = home / "clips"
+class Clips:
+    """A clip to watch for each moment: an existing review clip with enough context around
+    it, else (with --trusted-source-root) a preview cut from the original, else whatever
+    exists of it. Records why a moment has no clip."""
 
-    def count() -> int:
-        return len(list(clips.glob("*.mp4"))) if clips.is_dir() else 0
-    before = count()
+    def __init__(self, args, home: Path):
+        self.find = media_finder(args.reports)
+        self.originals = (hm.Originals(args.reports, args.trusted_source_root)
+                          if getattr(args, "trusted_source_root", None) else None)
+        self.pad = int(args.pad_s * 1000)
+        self.more_pad = int(args.more_pad_s * 1000)
+        self.folder = home / "clips"
+        self.missing: dict[str, str] = {}
+        self.before = self.count()
 
-    def media_of(m: dict):
-        found = find(m)
+    def count(self) -> int:
+        return len(list(self.folder.glob("*.mp4"))) if self.folder.is_dir() else 0
+
+    def __call__(self, m: dict):
+        found = self.find(m)
         more = m.get("wantMore") or {}
-        before = more_pad if more.get("before") else pad
-        after = more_pad if more.get("after") else pad
-        want_lo = max(0, m["startMs"] - before)
-        if found and found[1] <= want_lo and m["endMs"] + after <= found[2]:
+        before = self.more_pad if more.get("before") else self.pad
+        after = self.more_pad if more.get("after") else self.pad
+        if found and found[1] <= max(0, m["startMs"] - before) and m["endMs"] + after <= found[2]:
             return found                 # an existing clip already has context around it
-        if originals is None:
+        if self.originals is None:
             if found is None:
-                missing[m["id"]] = ("no review clip covers this moment; pass "
-                                    "--trusted-source-root to cut one from the original")
+                self.missing[m["id"]] = ("no review clip covers this moment; pass "
+                                         "--trusted-source-root to cut one from the original")
             return found
         try:
-            return hm.preview(originals, m["sourceSha256"], m["startMs"], m["endMs"],
-                              clips, pad_ms=before, after_ms=after)
+            return hm.preview(self.originals, m["sourceSha256"], m["startMs"], m["endMs"],
+                              self.folder, pad_ms=before, after_ms=after)
         except (ValueError, OSError) as error:
             if found is None:
-                missing[m["id"]] = str(error)
+                self.missing[m["id"]] = str(error)
             print(f"[library] {m['id']} {m.get('file')}: {error}", file=sys.stderr)
             return found
-    deck = lib.deck(library, media_of, tiers=tiers)
-    # Keep the moment's window inside what its clip actually covers.
+
+
+def _publish(deck: dict, home: Path, clips: Clips) -> dict:
+    # Keep each window inside what its clip actually covers.
     for item in deck["items"].values():
         item["startMs"] = max(item["startMs"], item["mediaStartMs"])
         item["endMs"] = min(item["endMs"], item["mediaEndMs"])
     out = home / "review" / deck["deck"]
     _write(out / "deck.json", deck)
     media = deck["media"]
-    page = review.page(deck, out, lambda i: Path(media[i]) if i in media else None, missing)
+    page = review.page(deck, out, lambda i: Path(media[i]) if i in media else None, clips.missing)
     _write(out / "index.html", page)
-    return {"deck": deck["deck"], "moments": len(deck["items"]), "byTier": deck["counts"],
-            "withoutClip": sum(1 for i in deck["items"] if i not in media),
-            "clipsCutFromOriginals": count() - before, "whyMissing": _causes(missing.values()),
-            "page": str(out / "index.html")}
+    return {"deck": deck["deck"], "withoutClip": sum(1 for i in deck["items"] if i not in media),
+            "clipsCutFromOriginals": clips.count() - clips.before,
+            "whyMissing": _causes(clips.missing.values()), "page": str(out / "index.html")}
+
+
+def cmd_page(args) -> dict:
+    library = _library(args.reports)
+    tiers = tuple(args.tiers)
+    if args.sport:
+        library = {**library, "moments": [m for m in library["moments"]
+                                          if m.get("sport") == args.sport]}
+    if args.top:
+        library = {**library, "moments": best_per_sport(library, args.top, tiers)}
+    home = Path(args.reports) / FOLDER
+    clips = Clips(args, home)
+    deck = lib.deck(library, clips, tiers=tiers)
+    result = _publish(deck, home, clips)
+    return {"moments": len(deck["items"]), "byTier": deck["counts"], **result}
+
+
+def cmd_animals(args) -> dict:
+    """One page per sport, animal by animal: your best picks so far (optional to re-rate or
+    re-trim) and the strongest clips you have not judged, so the best of each can be found."""
+    library = _library(args.reports)
+    candidates, results = search_media(args.reports)
+    found = animals.hunt(library, candidates, results, sport=args.sport,
+                         fresh_per_animal=args.per_animal, picks_per_animal=args.picks)
+    home = Path(args.reports) / FOLDER
+    clips = Clips(args, home)
+    items, media, order = {}, {}, []
+    for sec in found["sections"]:
+        note = ("Your best so far first (rated already: answer only to change the rating or "
+                "trim), then clips you have not judged where the verifier or the search "
+                "guessed this animal. Guesses are often wrong: tick what you actually see.")
+        rows = [(m, "pick") for m in sec["picks"]] + [(c, "fresh") for c in sec["fresh"]]
+        for x, role in rows:
+            key = f'{sec["animal"]}:{x["id"]}'
+            if key in items:
+                continue
+            got = clips(x)
+            hint = (f'your pick, {"★%g" % x["stars"] if x.get("stars") else "unrated"}'
+                    if role == "pick" else
+                    f'not judged yet; {x["guessFrom"]} guess: {animals.NAMES[x["animal"]].lower()}')
+            items[key] = {
+                "role": "animal_hunt", "kind": "owner_pick" if role == "pick" else "to_review",
+                "sport": args.sport, "sourceSha256": x["sourceSha256"], "file": x.get("file"),
+                "day": x.get("day"), "outing": x.get("outing"), "heldOut": bool(x.get("heldOut")),
+                "startMs": x["startMs"], "endMs": x["endMs"], "peakMs": x.get("peakMs"),
+                "mediaStartMs": got[1] if got else x["startMs"],
+                "mediaEndMs": got[2] if got else x["endMs"],
+                "searchTop": x.get("top"), "searchScore": x.get("score"),
+                "verdict": x.get("verdict"), "verifierAnimal": None, "verifierModel": None,
+                "section": sec["animal"], "sectionName": sec["name"], "sectionNote": note,
+                "optional": role == "pick", "hint": hint, "showsModelGuess": role == "fresh"}
+            if got:
+                media[key] = str(got[0])
+            if x["id"] in clips.missing:
+                clips.missing[key] = clips.missing.pop(x["id"])
+            order.append(key)
+    deck_id = hashlib.sha256(json.dumps(order).encode()).hexdigest()[:12]
+    deck = {"version": review.VERSION, "deck": deck_id, "order": order, "items": items,
+            "media": media, "kind": "animal_hunt", "sport": args.sport,
+            "title": f"{args.sport.title()}: the best of each animal",
+            "intro": "One section per animal. Rate the new clips (5 stars = the best of that "
+                     "animal), trim them to the moment, and tick every animal you see.",
+            "counts": found["counts"], "library": library["evidenceSha256"][:12]}
+    result = _publish(deck, home, clips)
+    return {"sections": found["counts"], **result}
+
+
+def cmd_adjust(args) -> dict:
+    """Move a kept moment's start or end by a few seconds, as your own trim (a new owner
+    label; earlier labels and exports stay)."""
+    library = _library(args.reports)
+    owner = [m for m in library["moments"] if m["tier"] in animals.OWNER_TIERS]
+    if args.moment:
+        hits = [m for m in owner if m["id"].startswith(args.moment)]
+    else:
+        at = int(args.at * 1000)
+        hits = [m for m in owner if (m.get("file") or "") == args.file
+                and m["startMs"] <= at < max(m["endMs"], m["startMs"] + 1)]
+    if len(hits) != 1:
+        raise ValueError(f"{len(hits)} kept moments match; give --moment <id> from `top --ids`"
+                         + "".join(f"\n  {_line(m)} #{m['id']}" for m in hits[:8]))
+    m = hits[0]
+    start = max(0, m["startMs"] + round(args.start_s * 1000))
+    end = m["endMs"] + round(args.end_s * 1000)
+    if end - start < 500:
+        raise ValueError("that leaves less than half a second")
+    stars = round(m["stars"]) if m.get("stars") else (5 if m["tier"] == "owner_best" else None)
+    item = {"item": f'adjust:{m["id"]}', "sourceSha256": m["sourceSha256"],
+            "startMs": m["startMs"], "endMs": m["endMs"], "sport": m.get("sport"),
+            "decision": "maybe" if m["tier"] == "owner_maybe" else "keep",
+            "what": m.get("what") or [], "bestStartMs": start, "bestEndMs": end,
+            "trimSides": "both", "moreBefore": False, "moreAfter": False, "stars": stars,
+            "note": f"adjusted: start {args.start_s:+g} s, end {args.end_s:+g} s"}
+    raw = json.dumps(item, sort_keys=True).encode()
+    result = owner_labels.append(args.reports, "highlight", deck="adjust",
+                                 answers_sha256=hashlib.sha256(raw).hexdigest(), items=[item])
+    return {**result, "moment": _line(m), "from": [m["startMs"], m["endMs"]], "to": [start, end],
+            "next": "build, then export: the new window is cut as a new moment"}
 
 
 def _causes(errors) -> dict:
@@ -265,6 +372,8 @@ def _selected(library: dict, args) -> list[dict]:
         if "bad_footage" in (m.get("what") or []):
             continue
         if args.purpose and m.get("purpose") not in args.purpose:
+            continue
+        if getattr(args, "sport", None) and m.get("sport") != args.sport:
             continue
         rows.append(m)
     return rows[:args.limit] if args.limit else rows
@@ -361,6 +470,8 @@ def _owner_rows(library: dict, args) -> list[dict]:
             continue
         if m.get("purpose") not in args.purpose:
             continue
+        if args.sport and m.get("sport") != args.sport:
+            continue
         if args.min_stars and (m.get("stars") or 0) < args.min_stars and m["tier"] != "owner_best":
             continue
         rows.append(m)
@@ -378,12 +489,20 @@ def cmd_showcase(args) -> dict:
     out = Path(args.out).expanduser() if args.out else Path(args.reports) / FOLDER / "showcase"
     titles = _titles(args.ledgers or Path(args.reports) / "owner-ledgers")
     seqs = {s["id"]: s for s in library.get("sequences") or []} if args.sequences else {}
+    if args.purpose is None:
+        args.purpose = ["highlight", "keep"] if args.by_animal else ["highlight"]
+    if args.by_animal:
+        best = animals.best_by_animal(library, sport=args.sport or "snorkeling",
+                                      per_animal=args.per_animal, purposes=tuple(args.purpose))
+        candidates = [(m, a) for a, rows in best.items() for m in rows]
+    else:
+        candidates = [(m, None) for m in _owner_rows(library, args)]
     taken: dict[str, int] = {}
     rows, stale, shown_seqs = [], [], set()
-    for m in _owner_rows(library, args):
-        seq = m.get("sequence") if m.get("sequence", {}).get("id") in seqs else None
-        if seq and seq["id"] in shown_seqs:
-            continue                     # the sequence already has a card
+    for m, animal in candidates:
+        seq = m.get("sequence") if (m.get("sequence") or {}).get("id") in seqs else None
+        if seq and (seq["id"], animal) in shown_seqs:
+            continue                     # the sequence already has a card (in this section)
         own = _read(exports / m["id"] / "export.json")
         whole = _read(exports / f'seq-{seq["id"]}' / "export.json") if seq else None
         if not own and not whole:
@@ -394,9 +513,9 @@ def cmd_showcase(args) -> dict:
             continue
         taken[sport] = taken.get(sport, 0) + 1
         if seq:
-            shown_seqs.add(seq["id"])
-        rows.append((m, own, whole, seq))
-        if args.limit and len(rows) >= args.limit:
+            shown_seqs.add((seq["id"], animal))
+        rows.append((m, own, whole, seq, animal))
+        if args.limit and not args.by_animal and len(rows) >= args.limit:
             break
     media = out / "media"
     media.mkdir(parents=True, exist_ok=True)
@@ -410,7 +529,7 @@ def cmd_showcase(args) -> dict:
                 shutil.copyfile(folder / src, target)
 
     items = []
-    for rank, (m, own, whole, seq) in enumerate(rows, 1):
+    for rank, (m, own, whole, seq, animal) in enumerate(rows, 1):
         seq_name = f'seq-{seq["id"]}' if seq else None
         name = m["id"] if own else seq_name
         record = own or whole
@@ -421,6 +540,7 @@ def cmd_showcase(args) -> dict:
                 "durationS": round(web.get("durationS") or (m["endMs"] - m["startMs"]) / 1000, 1),
                 "width": web.get("width"), "height": web.get("height"),
                 "video": base + f"{name}.mp4", "poster": base + f"{name}.jpg",
+                **({"animal": animal, "animalName": animals.NAMES[animal]} if animal else {}),
                 **({"note": m["notes"][-1]} if args.include_notes and m.get("notes") else {})}
         if own and whole:
             copy(whole, exports / seq_name, seq_name)
@@ -439,6 +559,7 @@ def cmd_showcase(args) -> dict:
     _write(out / "index.html", showcase_page(local))
     return {"highlights": len(items), "bySport": taken,
             "withFullSequence": sum(1 for it in items if it.get("sequence")),
+            **({"byAnimal": dict(Counter(r[4] for r in rows))} if args.by_animal else {}),
             "keptButNotExported": len(stale), "folder": str(out),
             "page": str(out / "index.html"),
             "next": "run export first for kept moments without files" if stale else None}
@@ -454,7 +575,13 @@ def showcase_page(items: list[dict]) -> str:
     def h(x) -> str:
         return html.escape(str(x if x is not None else ""))
     cards = []
+    section = None
     for it in items:
+        if it.get("animal") and it["animal"] != section:
+            section = it["animal"]
+            if cards:
+                cards.append("</main>")
+            cards.append(f'<h2 class="animal">{h(it["animalName"])}</h2><main class="grid">')
         sub = " · ".join(h(x) for x in (it["sportName"], it.get("where"), it.get("date")) if x)
         tags = "".join(f"<li>{h(t)}</li>" for t in it.get("tags") or [])
         cards.append(
@@ -472,7 +599,8 @@ def showcase_page(items: list[dict]) -> str:
             "<title>Highlights</title><style>" + _SHOWCASE_CSS + "</style></head><body>"
             "<header><h1>Highlights</h1><p>" + str(len(items))
             + (" moment" if len(items) == 1 else " moments") + "</p></header>"
-            "<main class=\"grid\">" + "".join(cards) + "</main>"
+            + ("<main class=\"grid\">" if not (items and items[0].get("animal")) else "")
+            + "".join(cards) + "</main>"
             "<dialog id=\"player\"><video controls playsinline></video>"
             "<button id=\"close\" aria-label=\"Close\">\u00d7</button></dialog>"
             "<script>" + _SHOWCASE_JS + "</script></body></html>")
@@ -483,6 +611,7 @@ _SHOWCASE_CSS = """
 body{margin:0;background:#050506;color:#ececf0;font:15px/1.45 system-ui,sans-serif}
 header{padding:28px 24px 8px;max-width:1400px;margin:0 auto}
 h1{margin:0;font-size:28px;letter-spacing:.02em} header p{margin:4px 0 0;color:#8d8d96}
+h2.animal{max-width:1400px;margin:28px auto 0;padding:0 24px;font-size:22px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:18px;
   padding:16px 24px 48px;max-width:1400px;margin:0 auto}
 .card{margin:0;background:#111114;border-radius:12px;overflow:hidden;border:1px solid #1f1f24}
@@ -535,7 +664,8 @@ def cmd_import(args) -> dict:
 
 
 COMMANDS = {"build": cmd_build, "top": cmd_top, "page": cmd_page, "import-answers": cmd_import,
-            "export": cmd_export, "showcase": cmd_showcase}
+            "export": cmd_export, "showcase": cmd_showcase, "animals": cmd_animals,
+            "adjust": cmd_adjust}
 
 
 def parser() -> argparse.ArgumentParser:
@@ -551,18 +681,38 @@ def parser() -> argparse.ArgumentParser:
         if name == "top":
             s.add_argument("--sport")
             s.add_argument("--limit", type=int, default=20)
+            s.add_argument("--ids", action="store_true", help="end each line with the moment id")
+            s.add_argument("--by-animal", action="store_true",
+                           help="the best of each animal you ticked (snorkeling by default)")
         if name == "page":
             s.add_argument("--tiers", nargs="+", default=["owner_best", "owner_keep", "owner_maybe"],
                            choices=lib.TIERS)
             s.add_argument("--trusted-source-root", type=Path,
                            help="footage drive; moments without a review clip are cut from it")
             s.add_argument("--top", type=int, help="only the best N moments of each sport")
+            s.add_argument("--sport", help="only this sport, e.g. snorkeling")
             s.add_argument("--pad-s", type=float, default=4.0,
                            help="seconds of context each side when cutting from an original")
             s.add_argument("--more-pad-s", type=float, default=20.0,
                            help="context on a side you marked 'needs more before/after'")
+        if name == "animals":
+            s.add_argument("--sport", default="snorkeling")
+            s.add_argument("--trusted-source-root", type=Path,
+                           help="footage drive; clips without a review clip are cut from it")
+            s.add_argument("--per-animal", type=int, default=6,
+                           help="clips you have not judged, per animal")
+            s.add_argument("--picks", type=int, default=3, help="your current best, per animal")
+            s.add_argument("--pad-s", type=float, default=4.0)
+            s.add_argument("--more-pad-s", type=float, default=20.0)
+        if name == "adjust":
+            s.add_argument("--moment", help="moment id (or its start), from `top --ids`")
+            s.add_argument("--file", help="or: the recording's file name ...")
+            s.add_argument("--at", type=float, help="... and a second inside the moment")
+            s.add_argument("--start-s", type=float, default=0.0, help="e.g. -1 starts 1 s earlier")
+            s.add_argument("--end-s", type=float, default=0.0, help="e.g. 2 ends 2 s later")
         if name == "export":
             s.add_argument("--trusted-source-root", type=Path, required=True)
+            s.add_argument("--sport", help="only this sport")
             s.add_argument("--tiers", nargs="+", default=["owner_best", "owner_keep"],
                            choices=lib.TIERS)
             s.add_argument("--min-stars", type=float, help="kept moments need this rating "
@@ -578,12 +728,16 @@ def parser() -> argparse.ArgumentParser:
             s.add_argument("--dry-run", action="store_true")
         if name == "showcase":
             s.add_argument("--ledgers", type=Path, help="for outing and trip titles (roster.json)")
+            s.add_argument("--sport", help="only this sport")
+            s.add_argument("--by-animal", action="store_true",
+                           help="snorkeling: a section per animal with its best clips")
+            s.add_argument("--per-animal", type=int, default=3)
             s.add_argument("--limit", type=int, default=12)
             s.add_argument("--per-sport", type=int)
             s.add_argument("--min-stars", type=float)
-            s.add_argument("--purpose", nargs="+", default=["highlight"],
-                           choices=["highlight", "keep", "memory"],
-                           help="default: highlights only (starred best, or rated 4-5)")
+            s.add_argument("--purpose", nargs="+", choices=["highlight", "keep", "memory"],
+                           help="default: highlights only (starred best, or rated 4-5); "
+                                "with --by-animal, highlights and keeps")
             s.add_argument("--sequences", action="store_true",
                            help="show an exported sequence once in place of its parts")
             s.add_argument("--base-url", help="where media/ will be served from, e.g. /highlights")

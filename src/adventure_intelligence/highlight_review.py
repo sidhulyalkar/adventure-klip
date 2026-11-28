@@ -29,7 +29,7 @@ DECISIONS = ("keep", "maybe", "skip")
 STARS = (1, 2, 3, 4, 5)
 WHAT = {
     "snorkeling": ["manta_ray", "eagle_ray", "stingray", "shark", "sea_turtle", "octopus",
-                   "dolphin", "eel", "other_animal", "companion", "reef_or_scenery",
+                   "dolphin", "eel", "fish_school", "other_animal", "companion", "reef_or_scenery",
                    "nothing_special", "bad_footage"],
     "ski": ["speed", "jump", "powder", "trees", "steep", "friend", "full_run", "crash",
             "scenery", "lift_or_line", "nothing_special", "bad_footage"],
@@ -121,6 +121,7 @@ button{font:inherit;padding:4px 10px;margin-right:6px;background:#26262b;color:#
 button:focus-visible{outline:3px solid #4b7bd1}
 .meta{color:#a0a0a8;font-size:13px} .marks{color:#9fd3a8} .seq{color:#d9b46a}
 button[aria-pressed=true]{background:#3b3320;border-color:#d9b46a}
+h2.section{font-size:22px;margin:36px 0 2px;padding-top:8px;border-top:1px solid #2a2a2e}
 .missing{padding:24px;border:1px dashed #5a4a2a;border-radius:6px;color:#e0c48a;background:#1a1610}
 #bar{position:sticky;top:0;z-index:2;background:#0b0b0cee;padding:8px 0;border-bottom:1px solid #2a2a2e}
 kbd{background:#26262b;border:1px solid #3a3a40;border-radius:3px;padding:0 4px;font-size:12px}
@@ -134,8 +135,11 @@ let answers = {};
 try { answers = JSON.parse(localStorage.getItem(STORE) || '{}'); } catch (e) { answers = {}; }
 function save() {
   try { localStorage.setItem(STORE, JSON.stringify(answers)); } catch (e) {}
-  const n = Object.values(answers).filter(a => a.decision).length;
-  document.getElementById('count').textContent = n + ' of ' + TOTAL + ' answered';
+  const done = i => (answers[i.dataset.id] || {}).decision;
+  const n = ITEMS.filter(i => !i.dataset.optional && done(i)).length;
+  const extra = ITEMS.filter(i => i.dataset.optional && done(i)).length;
+  document.getElementById('count').textContent = n + ' of ' + TOTAL + ' answered'
+    + (extra ? ' (+' + extra + ' re-rated)' : '');
 }
 function entry(id) { return answers[id] = answers[id] || {what: []}; }
 function load(item) {
@@ -154,7 +158,8 @@ function show(item) {
     + (a.bestEndMs != null ? ' to ' + (a.bestEndMs/1000).toFixed(1) + ' s' : '');
   item.classList.toggle('done', !!a.decision);
 }
-const ITEMS = [...document.querySelectorAll('.item')], TOTAL = ITEMS.length;
+const ITEMS = [...document.querySelectorAll('.item')];
+const TOTAL = ITEMS.filter(i => !i.dataset.optional).length;
 let current = null;
 function focusItem(item, scroll) {
   if (current) current.classList.remove('current');
@@ -254,8 +259,13 @@ def page(deck: dict, base: Path, clip_of, missing: dict[str, str] | None = None)
     missing: item id -> why there is no clip, shown in place of the video."""
     missing = missing or {}
     blocks = []
+    section = None
     for n, item_id in enumerate(deck["order"], 1):
         it = deck["items"][item_id]
+        if it.get("section") and it["section"] != section:
+            section = it["section"]
+            blocks.append(f'<h2 class="section" id="s-{_h(section)}">{_h(it.get("sectionName") or section)}</h2>'
+                          + (f'<p class="meta">{_h(it["sectionNote"])}</p>' if it.get("sectionNote") else ""))
         clip = clip_of(item_id)
         media_start = it.get("mediaStartMs", it["startMs"])
         src = _h(os.path.relpath(Path(clip), base)) if clip else ""
@@ -278,11 +288,11 @@ def page(deck: dict, base: Path, clip_of, missing: dict[str, str] | None = None)
             for w in what_for(it["sport"]))
         blocks.append(
             f'<section class="item" data-id="{_h(item_id)}" data-start="{media_start}" '
-            f'aria-labelledby="{group}-h">'
+            f'{"data-optional=1 " if it.get("optional") else ""}aria-labelledby="{group}-h">'
             f'<h2 id="{group}-h">Clip {n}</h2>'
             f'<p class="meta">{_h(it.get("file"))} at {it["startMs"] / 1000:.0f}-'
             f'{it["endMs"] / 1000:.0f} s · {_h(it.get("outing") or it.get("day") or "")}'
-            f'{_part(it)}</p>'
+            f'{_part(it)}{" · " + _h(it["hint"]) if it.get("hint") else ""}</p>'
             f'{video}'
             f'<fieldset><legend>Worth keeping?</legend>{decision}</fieldset>'
             f'<fieldset><legend>How good, 1 to 5 (optional)</legend>{stars}</fieldset>'
@@ -300,18 +310,19 @@ def page(deck: dict, base: Path, clip_of, missing: dict[str, str] | None = None)
             f'<label style="display:block">Note <input type="text" maxlength="300"></label>'
             f'</section>')
     js = _JS.replace("ANSWERS_VERSION", ANSWERS_VERSION)
+    intro = deck.get("intro") or ("Some clips were picked by the search, some at random. Judge "
+                                  "each on its own: would you keep it for a highlight reel?")
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>Klip highlights review {deck["deck"]}</title><style>{_CSS}</style></head>'
-            f'<body data-deck="{deck["deck"]}"><h1>Highlights review</h1>'
+            f'<body data-deck="{deck["deck"]}"><h1>{_h(deck.get("title") or "Highlights review")}</h1>'
             f'<div id="bar"><span id="count" aria-live="polite"></span> '
             f'<button type="button" id="download">Download answers</button> '
             f'<span class="keys">Keys: <kbd>k</kbd>/<kbd>m</kbd>/<kbd>s</kbd> keep, maybe, skip · '
             f'<kbd>1</kbd>-<kbd>5</kbd> rate · <kbd>i</kbd>/<kbd>o</kbd> best part in, out · '
             f'<kbd>p</kbd> play it · <kbd>space</kbd> play/pause · <kbd>\u2190</kbd>/<kbd>\u2192</kbd> '
             f'2 s (shift: 0.2 s) · <kbd>j</kbd> next</span></div>'
-            f'<p>Some clips were picked by the search, some at random. Judge each on its own: '
-            f'would you keep it for a highlight reel?</p>'
+            f'<p>{_h(intro)}</p>'
             f'{"".join(blocks)}<script>{js}</script></body></html>')
 
 

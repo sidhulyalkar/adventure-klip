@@ -166,6 +166,31 @@ Commands:
     $PY scripts/klip_highlight_library.py export --reports "$R" --trusted-source-root "$SRC"
     $PY scripts/klip_highlight_library.py showcase --reports "$R" --ledgers "$L" --limit 12 --base-url /highlights/media
 
+## Snorkeling, animal by animal (stage E focus)
+
+Ranking across sports was confusing, so the library can now be worked one sport at a time,
+and snorkeling one animal at a time (`snorkel_animals.py`).
+
+* **Owner ticks are the animal labels.** A moment's `what` now holds only the owner's ticks;
+  a verifier's species is kept apart in `modelWhat` and never shown as his. Reef fish
+  (`other_animal`, the new `fish_school` tick) are grouped as "Fish and reef life".
+* **`top --by-animal`** lists the best kept moments of each animal (starred best, then rating);
+  a clip with two animals counts for both.
+* **`animals`** builds one review page, a section per animal: up to 3 current picks (optional:
+  answer only to re-rate or re-trim) and up to 6 search proposals he has not judged. A
+  proposal is "judged" if it is the same moment as anything kept, maybe'd or skipped. The
+  section is the verifier's species when it was asked (proposals it saw no animal in are
+  dropped), else the search's top concept; verifier-confirmed proposals rank first, then the
+  search score. Each clip appears once, under its strongest guess. The page is not blind:
+  its deck records `showsModelGuess` per item, so its answers are not used to measure species
+  accuracy.
+* **`adjust`** moves a kept moment's start or end (`--start-s -1`, `--end-s 2`) as a new owner
+  label; the latest review trim now wins over earlier ones (it was the shortest before).
+* **`export --sport`, `showcase --sport snorkeling --by-animal`**: a gallery section per animal
+  with its best clips (highlights and keeps by default).
+
+Status: implemented, synthetic CI passed. Not yet run on footage.
+
 ## Story harness changes from the same claim review (prompt revision 2)
 
 * No time of day: the camera clock is not local time. Packets carry elapsed time from the

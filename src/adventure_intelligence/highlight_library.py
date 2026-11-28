@@ -102,8 +102,9 @@ def boundary_evidence(labels: list[dict]) -> list[dict]:
 
 
 def review_evidence(labels: list[dict]) -> list[dict]:
+    """labels in ledger order; a later owner trim of the same moment replaces an earlier one."""
     out = []
-    for l in labels:
+    for order, l in enumerate(sorted(labels, key=lambda x: x.get("importedAt") or "")):
         stars = l.get("stars")
         judgment = {"keep": "keep", "maybe": "maybe", "skip": "skip"}[l["decision"]]
         if stars == 5:
@@ -117,7 +118,7 @@ def review_evidence(labels: list[dict]) -> list[dict]:
         out.append(_ev(l["sourceSha256"], start, end, judgment, "review", l["item"],
                        trimmed=trimmed, what=l.get("what") or [], stars=stars,
                        note=l.get("note") or None, moreBefore=bool(l.get("moreBefore")),
-                       moreAfter=bool(l.get("moreAfter"))))
+                       moreAfter=bool(l.get("moreAfter")), order=order))
     return out
 
 
@@ -175,7 +176,8 @@ def _window(group: list[dict]) -> tuple[int, int, str]:
         return e["endMs"] - e["startMs"]
     trims = [e for e in group if e.get("trimmed") and e["judgment"] in POSITIVE]
     if trims:
-        e = max(trims, key=lambda e: (e["source"] == "review", -span(e)))
+        # The owner's latest review trim; other trims (boundary pages) only without one.
+        e = max(trims, key=lambda e: (e["source"] == "review", e.get("order", -1), -span(e)))
         return e["startMs"], e["endMs"], "owner_trim"
     owner = [e for e in group if e["judgment"] in POSITIVE]
     if owner:
@@ -213,7 +215,10 @@ def moment(group: list[dict]) -> dict:
         "purpose": purpose(tier, rating),
         "wantMore": {"before": any(e.get("moreBefore") for e in group),
                      "after": any(e.get("moreAfter") for e in group)},
-        "what": sorted({w for e in group for w in e.get("what") or []}),
+        # What the owner ticked; a verifier's guess stays apart and is never shown as theirs.
+        "what": sorted({w for e in group if e["source"] != "search" for w in e.get("what") or []}),
+        "modelWhat": sorted({w for e in group if e["source"] == "search"
+                             for w in e.get("what") or []}),
         "notes": [e["note"] for e in group if e.get("note")],
         "preferredOver": counts["preferred"], "lostTo": counts["not_preferred"],
         "evidence": [{k: e[k] for k in ("source", "ref", "judgment", "startMs", "endMs")}
