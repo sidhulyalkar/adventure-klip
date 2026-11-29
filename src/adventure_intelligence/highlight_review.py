@@ -121,6 +121,9 @@ button{font:inherit;padding:4px 10px;margin-right:6px;background:#26262b;color:#
 button:focus-visible{outline:3px solid #4b7bd1}
 .meta{color:#a0a0a8;font-size:13px} .marks{color:#9fd3a8} .seq{color:#d9b46a}
 button[aria-pressed=true]{background:#3b3320;border-color:#d9b46a}
+details.facts,details.notes{background:#101013;border:1px solid #26262b;border-radius:8px;
+  padding:8px 12px;margin:8px 0} details summary{cursor:pointer;font-weight:600}
+details.facts ul,details.notes ul{margin:4px 0 4px 18px;padding:0} .where{color:#9fc3e6;margin:2px 0}
 h2.section{font-size:22px;margin:36px 0 2px;padding-top:8px;border-top:1px solid #2a2a2e}
 .missing{padding:24px;border:1px dashed #5a4a2a;border-radius:6px;color:#e0c48a;background:#1a1610}
 #bar{position:sticky;top:0;z-index:2;background:#0b0b0cee;padding:8px 0;border-bottom:1px solid #2a2a2e}
@@ -147,6 +150,7 @@ function load(item) {
   if (!a) return;
   item.querySelectorAll('input.d').forEach(r => r.checked = r.value === a.decision);
   item.querySelectorAll('input.s').forEach(r => r.checked = +r.value === a.stars);
+  item.querySelectorAll('input.dc').forEach(r => r.checked = r.value === a.descriptionCheck);
   item.querySelectorAll('input[type=checkbox]').forEach(c => c.checked = (a.what||[]).includes(c.value));
   item.querySelector('input[type=text]').value = a.note || '';
   item.querySelectorAll('.more').forEach(b => b.setAttribute('aria-pressed', a[b.dataset.side] ? 'true' : 'false'));
@@ -184,6 +188,8 @@ ITEMS.forEach(item => {
     entry(id).decision = r.value; show(item); save(); }));
   item.querySelectorAll('input.s').forEach(r => r.addEventListener('change', () => {
     entry(id).stars = +r.value; save(); }));
+  item.querySelectorAll('input.dc').forEach(r => r.addEventListener('change', () => {
+    entry(id).descriptionCheck = r.value; save(); }));
   item.querySelectorAll('input[type=checkbox]').forEach(c => c.addEventListener('change', () => {
     const a = entry(id); a.what = [...item.querySelectorAll('input[type=checkbox]:checked')].map(x => x.value);
     save(); }));
@@ -245,6 +251,51 @@ save();
 """
 
 
+def _facts(f: dict | None) -> str:
+    """Reference facts about an animal group, once per section (not about the clip)."""
+    if not f:
+        return ""
+    rows = "".join(f"<li>{_h(x)}</li>" for x in [*f.get("regional", []), *f.get("unique", [])])
+    return (f'<details class="facts"><summary>About the {_h(f["name"].lower())}</summary>'
+            f'<p>{_h(f["likely"])}</p>'
+            f'<p><strong>How to recognise it:</strong> {_h(f["recognize"])}</p>'
+            f'<p><strong>Telling its age:</strong> {_h(f["age"])}</p>'
+            f'<p><strong>Reading its behaviour:</strong> {_h(f["behaviour"])}</p>'
+            f'<p><strong>What makes it special:</strong></p><ul>{rows}</ul>'
+            f'<p class="meta">General reference about the species, not about your clips.</p>'
+            f'</details>')
+
+
+DESCRIPTION_CHECK = ("right", "partly", "wrong")
+
+
+def _notes(it: dict, group: str) -> str:
+    """A model's description of the clip, marked as a guess, with a place to say if it's right."""
+    n = (it.get("notes") or {}).get("answer")
+    if not n:
+        return ""
+    from .animal_notes import human
+    animal = n["otherAnimal"] if n["animal"] == "other" else n["animal"].replace("_", " ")
+    count = f'{n["count"]} ' if n.get("count", 0) > 1 else ""
+    size = ("size unclear (nothing in frame to compare with)" if n["size"] == "unclear"
+            else f'about {n["size"].replace("_", " ")} ({n["sizeBasis"].replace("_", " ")})')
+    stage = ("" if n["lifeStage"] == "unclear" else
+             f'; looks {n["lifeStage"]}: {n.get("lifeStageReason") or ""}')
+    check = "".join(f'<label><input type="radio" class="dc" name="{group}-dc" value="{v}"> {v}'
+                    f'</label>' for v in DESCRIPTION_CHECK)
+    return (f'<details class="notes" open><summary>What the model sees '
+            f'<span class="meta">(a guess by {_h(it["notes"].get("model"))}: check it)</span>'
+            f'</summary><p>{_h(n["description"])}</p><ul>'
+            f'<li><strong>Animal:</strong> {_h(count + animal)}'
+            f'{"; marks: " + _h(n["visibleFeatures"]) if n.get("visibleFeatures") else ""}</li>'
+            f'<li><strong>Behaviour:</strong> {_h(human(n["behaviour"]))}'
+            f'{" - " + _h(n["behaviourNote"]) if n.get("behaviourNote") else ""}</li>'
+            f'<li><strong>Size and life stage:</strong> {_h(size + stage)}</li>'
+            f'<li><strong>Setting:</strong> {_h(human(n["setting"]))}</li></ul>'
+            f'<fieldset class="dcheck"><legend>Is this description right?</legend>{check}'
+            f'</fieldset></details>')
+
+
 def _part(it: dict) -> str:
     seq = it.get("sequence")
     if not seq:
@@ -265,7 +316,8 @@ def page(deck: dict, base: Path, clip_of, missing: dict[str, str] | None = None)
         if it.get("section") and it["section"] != section:
             section = it["section"]
             blocks.append(f'<h2 class="section" id="s-{_h(section)}">{_h(it.get("sectionName") or section)}</h2>'
-                          + (f'<p class="meta">{_h(it["sectionNote"])}</p>' if it.get("sectionNote") else ""))
+                          + (f'<p class="meta">{_h(it["sectionNote"])}</p>' if it.get("sectionNote") else "")
+                          + _facts((deck.get("facts") or {}).get(section)))
         clip = clip_of(item_id)
         media_start = it.get("mediaStartMs", it["startMs"])
         src = _h(os.path.relpath(Path(clip), base)) if clip else ""
@@ -293,7 +345,8 @@ def page(deck: dict, base: Path, clip_of, missing: dict[str, str] | None = None)
             f'<p class="meta">{_h(it.get("file"))} at {it["startMs"] / 1000:.0f}-'
             f'{it["endMs"] / 1000:.0f} s · {_h(it.get("outing") or it.get("day") or "")}'
             f'{_part(it)}{" · " + _h(it["hint"]) if it.get("hint") else ""}</p>'
-            f'{video}'
+            f'{"<p class=where>" + _h(it["where"]) + "</p>" if it.get("where") else ""}'
+            f'{video}{_notes(it, group)}'
             f'<fieldset><legend>Worth keeping?</legend>{decision}</fieldset>'
             f'<fieldset><legend>How good, 1 to 5 (optional)</legend>{stars}</fieldset>'
             f'<fieldset><legend>What does it show? (tick all)</legend>{what}</fieldset>'
@@ -364,7 +417,11 @@ def import_answers(reports: Path, deck: dict, answers_doc: dict, raw: bytes) -> 
                       "bestStartMs": best[0], "bestEndMs": best[1], "trimSides": sides,
                       "moreBefore": a.get("moreBefore") is True,
                       "moreAfter": a.get("moreAfter") is True,
-                      "stars": stars, "note": str(a.get("note") or "")[:300]})
+                      "stars": stars, "note": str(a.get("note") or "")[:300],
+                      **({"descriptionCheck": a["descriptionCheck"],
+                          "descriptionKey": (it.get("notes") or {}).get("key"),
+                          "descriptionModel": (it.get("notes") or {}).get("model")}
+                         if a.get("descriptionCheck") in DESCRIPTION_CHECK else {})})
     result = owner_labels.append(reports, "highlight", deck=deck["deck"],
                                  answers_sha256=sha256(raw).hexdigest(), items=items)
     return {**result, "skipped": skipped}

@@ -30,6 +30,7 @@ import-answers (append-only owner labels). Camera originals are only read, only 
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import hashlib
 import html
 import json
@@ -39,6 +40,7 @@ from pathlib import Path
 import shutil
 import sys
 
+from adventure_intelligence import animal_notes as notes
 from adventure_intelligence import highlight_library as lib
 from adventure_intelligence import highlight_media as hm
 from adventure_intelligence import highlight_review as review
@@ -290,7 +292,7 @@ def cmd_animals(args) -> dict:
             got = clips(x)
             hint = (f'your pick, {"★%g" % x["stars"] if x.get("stars") else "unrated"}'
                     if role == "pick" else
-                    (f'not judged yet; a ray: the search and verifier disagree on which'
+                    ('not judged yet; a ray: the search and verifier disagree on which'
                      if x["animal"] == "ray" else
                      f'not judged yet; {x["guessFrom"]} guess: {animals.NAMES[x["animal"]].lower()}'))
             items[key] = {
@@ -303,7 +305,8 @@ def cmd_animals(args) -> dict:
                 "searchTop": x.get("top"), "searchScore": x.get("score"),
                 "verdict": x.get("verdict"), "verifierAnimal": None, "verifierModel": None,
                 "section": sec["animal"], "sectionName": sec["name"], "sectionNote": note,
-                "optional": role == "pick", "hint": hint, "showsModelGuess": role == "fresh"}
+                "optional": role == "pick", "hint": hint, "showsModelGuess": role == "fresh",
+                "ownerWhat": list(x.get("what") or []) if role == "pick" else []}
             if got:
                 media[key] = str(got[0])
             if x["id"] in clips.missing:
@@ -316,8 +319,103 @@ def cmd_animals(args) -> dict:
             "intro": "One section per animal. Rate the new clips (5 stars = the best of that "
                      "animal), trim them to the moment, and tick every animal you see.",
             "counts": found["counts"], "library": library["evidenceSha256"][:12]}
+    attached = attach_notes(deck, args)
     result = _publish(deck, home, clips)
-    return {"sections": found["counts"], **result}
+    return {"sections": found["counts"], "described": attached, **result,
+            **({} if attached == len(order) else
+               {"next": "describe --max-calls N adds the model's description of each clip"})}
+
+
+def attach_notes(deck: dict, args) -> int:
+    """Put cached clip descriptions, where/when and the per-animal reference facts into an
+    animals deck. Returns how many items have a description."""
+    titles = _titles(getattr(args, "ledgers", None) or Path(args.reports) / "owner-ledgers")
+    folder = notes.notes_folder(Path(args.reports) / FOLDER, args.model)
+    places: dict[str, list[str]] = {}
+    have = 0
+    for item in deck["items"].values():
+        item["where"] = notes.where_when(item, titles)
+        t = titles.get(item.get("outing") or "") or {}
+        places.setdefault(item.get("section"), []).extend(
+            x for x in (t.get("title"), t.get("place"), t.get("trip")) if x)
+        rec = _read(folder / f"{notes.key(item)}.json")
+        if rec and rec.get("version") == notes.VERSION and rec.get("answer"):
+            item["notes"] = {"key": rec["key"], "model": rec["model"], "answer": rec["answer"]}
+            have += 1
+    deck["facts"] = {sec: {**notes.FACTS[sec], "regional": notes.regional(sec, " ".join(p))}
+                     for sec, p in places.items() if sec in notes.FACTS}
+    return have
+
+
+def _latest_animals_deck(reports: Path, deck_id: str | None) -> Path:
+    base = Path(reports) / FOLDER / "review"
+    if deck_id:
+        return base / deck_id / "deck.json"
+    decks = [p for p in base.glob("*/deck.json") if (_read(p) or {}).get("kind") == "animal_hunt"]
+    if not decks:
+        raise ValueError("no animals page yet: run `animals` first")
+    return max(decks, key=lambda p: p.stat().st_mtime)
+
+
+def cmd_describe(args, transport=None) -> dict:
+    """Ask a local vision model to describe each clip on an animals page (animal, behaviour,
+    apparent size and life stage, setting), cache it, and redraw the same page, so answers
+    already given there stay. Bounded by --max-calls; resumable."""
+    from adventure_intelligence import highlight_verify as hv
+    from adventure_intelligence import run_lock
+    from adventure_intelligence.panel_frames import sample_frames, video_span
+    deck_file = _latest_animals_deck(args.reports, args.deck)
+    deck = _read(deck_file)
+    folder = notes.notes_folder(Path(args.reports) / FOLDER, args.model)
+    folder.mkdir(parents=True, exist_ok=True)
+    asked = failed = 0
+    seen: set[str] = set()
+    with run_lock.exclusive() if transport is None else nullcontext():
+        for item_id in deck["order"]:
+            item = deck["items"][item_id]
+            k = notes.key(item)
+            if k in seen or (_read(folder / f"{k}.json") or {}).get("answer"):
+                continue
+            seen.add(k)
+            if args.max_calls is not None and asked >= args.max_calls:
+                break
+            clip = deck["media"].get(item_id)
+            if not clip:
+                failed += 1
+                continue
+            try:
+                length = item["endMs"] - item["startMs"]
+                offset = item["startMs"] - item["mediaStartMs"]
+                span = video_span(Path(clip))
+                if span is not None:
+                    length = max(500, min(length, span - offset))
+                peak = item.get("peakMs") or (item["startMs"] + item["endMs"]) // 2
+                # Spread across the clip, a little denser around its peak.
+                stamps = hv.frame_plan(length, min(max(0, peak - item["startMs"]), length - 1),
+                                       core_ms=max(3000, length // 3), n=notes.FRAMES)
+                images = sample_frames(Path(clip), [offset + t for t in stamps])
+            except (ValueError, OSError) as error:
+                failed += 1
+                print(f"[library] {item_id}: {error}", file=sys.stderr)
+                continue
+            said = [w for w in item.get("ownerWhat") or [] if w in animals.ANIMALS]
+            print(f"[library] describing {item_id} {item.get('file')}", file=sys.stderr)
+            rec = notes.ask(item, images, stamps, length, model=args.model, owner_said=said,
+                            transport=transport, timeout=args.timeout)
+            tmp = folder / f"{k}.json.tmp"
+            tmp.write_text(json.dumps(rec, indent=2), encoding="utf-8")
+            tmp.replace(folder / f"{k}.json")
+            asked += 1
+    have = attach_notes(deck, args)
+    out = deck_file.parent
+    _write(deck_file, deck)
+    media = deck["media"]
+    _write(out / "index.html", review.page(deck, out, lambda i: Path(media[i]) if i in media
+                                           else None))
+    left = len({notes.key(i) for i in deck["items"].values()}) - len(
+        {i["notes"]["key"] for i in deck["items"].values() if i.get("notes")})
+    return {"deck": deck["deck"], "asked": asked, "failed": failed, "described": have,
+            "stillWithout": left, "page": str(out / "index.html")}
 
 
 def cmd_adjust(args) -> dict:
@@ -667,7 +765,7 @@ def cmd_import(args) -> dict:
 
 COMMANDS = {"build": cmd_build, "top": cmd_top, "page": cmd_page, "import-answers": cmd_import,
             "export": cmd_export, "showcase": cmd_showcase, "animals": cmd_animals,
-            "adjust": cmd_adjust}
+            "adjust": cmd_adjust, "describe": cmd_describe}
 
 
 def parser() -> argparse.ArgumentParser:
@@ -706,6 +804,13 @@ def parser() -> argparse.ArgumentParser:
             s.add_argument("--picks", type=int, default=3, help="your current best, per animal")
             s.add_argument("--pad-s", type=float, default=4.0)
             s.add_argument("--more-pad-s", type=float, default=20.0)
+        if name in ("animals", "describe"):
+            s.add_argument("--model", default="qwen3-vl:8b-instruct")
+            s.add_argument("--ledgers", type=Path, help="for place names (roster.json)")
+        if name == "describe":
+            s.add_argument("--deck", help="an animals page's deck id (default: the newest)")
+            s.add_argument("--max-calls", type=int, help="at most this many model calls")
+            s.add_argument("--timeout", type=int, default=300)
         if name == "adjust":
             s.add_argument("--moment", help="moment id (or its start), from `top --ids`")
             s.add_argument("--file", help="or: the recording's file name ...")
@@ -751,10 +856,11 @@ def parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv=None) -> int:
+def main(argv=None, transport=None) -> int:
     args = parser().parse_args(argv)
     try:
-        result = COMMANDS[args.command](args)
+        result = (cmd_describe(args, transport=transport) if args.command == "describe"
+                  else COMMANDS[args.command](args))
     except (ValueError, OSError, KeyError) as error:
         print(f"[library] stopped: {error}", file=sys.stderr)
         return 3

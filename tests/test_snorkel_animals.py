@@ -194,3 +194,73 @@ def test_showcase_by_animal_has_a_section_per_animal(tmp_path, capsys):
     assert [h["animalName"] for h in doc["highlights"]] == ["Manta ray", "Shark", "Fish and reef life"]
     page = (out / "index.html").read_text()
     assert page.count('<h2 class="animal">') == 3 and page.count('<main class="grid">') == 3
+
+
+TURTLE = {"animal": "sea_turtle", "otherAnimal": "", "count": 1, "behaviour": "resting_on_bottom",
+          "behaviourNote": "It lies still beside a coral head, then lifts off.",
+          "size": "unclear", "sizeBasis": "no_size_reference", "lifeStage": "unclear",
+          "lifeStageReason": "", "setting": "coral_reef",
+          "visibleFeatures": "rounded beak, smooth shell",
+          "description": "A green-looking turtle rests by a coral head and then swims off."}
+
+
+def test_description_answers_are_checked_for_unsupported_claims():
+    from adventure_intelligence import animal_notes as notes
+    assert notes.check(TURTLE, 8) == []
+    bad = {**TURTLE, "size": "about_a_person", "lifeStage": "adult",
+           "description": "In the morning the snorkeler pets the turtle."}
+    problems = notes.check(bad, 8)
+    assert "without a size reference, size must be unclear" in problems
+    assert "without a size reference, lifeStage must be unclear" in problems
+    assert any("morning" in p for p in problems) and any("pet" in p for p in problems)
+    assert "says it shows: sea_turtle" in notes.prompt([0, 1000], 2000, ["sea_turtle"])
+    assert notes.regional("shark", "Mo'orea lagoon, French Polynesia trip")
+    assert notes.regional("shark", "Lake Tahoe") == []
+
+
+@needs_ffmpeg
+def test_describe_adds_model_notes_and_species_facts_to_the_same_page(tmp_path, capsys):
+    import subprocess
+    cli = _cli()
+    reports = _workspace(tmp_path)
+    original = tmp_path / CTX[A]["file"]
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "testsrc2=size=640x360:rate=30:duration=320", "-c:v", "libx264", "-preset",
+                    "ultrafast", "-y", str(original)], check=True)
+    (reports / "discovery-001" / A / "source.json").write_text(
+        json.dumps({"sizeBytes": original.stat().st_size}))
+    assert cli.main(["build", "--reports", str(reports)]) == 0
+    assert cli.main(["animals", "--reports", str(reports), "--trusted-source-root", str(tmp_path)]) == 0
+    calls = []
+
+    def transport(body):
+        calls.append(body)
+        return {"message": {"content": json.dumps(TURTLE)}, "done_reason": "stop",
+                "prompt_eval_count": 10, "eval_count": 5}
+    capsys.readouterr()
+    assert cli.main(["describe", "--reports", str(reports), "--max-calls", "1"], transport=transport) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["asked"] == 1 and out["described"] == 1 and out["stillWithout"] == 1
+    assert cli.main(["describe", "--reports", str(reports)], transport=transport) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["asked"] == 1 and out["stillWithout"] == 0 and len(calls) == 2
+    # The owner's tick is passed on for his own pick; nothing is passed for unjudged clips.
+    prompts = [c["messages"][0]["content"] for c in calls]
+    assert sum("says it shows: manta_ray" in p for p in prompts) == 1
+    page = Path(out["page"]).read_text()
+    assert "What the model sees" in page and "check it" in page and "resting on the bottom" in page
+    assert "size unclear (nothing in frame to compare with)" in page
+    assert "About the manta ray" in page and "About the sea turtle" in page
+    assert page.count('class="dc"') == 2 * 3
+    # Same deck, so answers already given on the page stay; a third run asks nothing.
+    assert cli.main(["describe", "--reports", str(reports)], transport=transport) == 0
+    assert json.loads(capsys.readouterr().out)["asked"] == 0 and len(calls) == 2
+    deck = json.loads((Path(out["page"]).parent / "deck.json").read_text())
+    pick = next(k for k in deck["order"] if k.startswith("manta_ray:"))
+    answers = {"version": review.ANSWERS_VERSION, "deck": deck["deck"], "answers": {
+        pick: {"decision": "keep", "stars": 5, "what": ["manta_ray"], "descriptionCheck": "partly"}}}
+    f = tmp_path / "a.json"
+    f.write_text(json.dumps(answers))
+    assert cli.main(["import-answers", "--reports", str(reports), "--answers", str(f)]) == 0
+    labels = review.owner_labels.load(reports, "highlight")
+    assert labels[-1]["descriptionCheck"] == "partly" and labels[-1]["descriptionModel"]
