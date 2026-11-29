@@ -1,0 +1,25 @@
+{
+  "version": "klip-feature-recipe-v1",
+  "name": "blue-whale",
+  "title": "Blue whale surfacing, Los Cabos (2025-12-21)",
+  "source": {"file": "IMG_90011.MOV", "sha256": "3d136c408ea99f87b8c9fabe676280ce442bdfa74c5e3174b76ba6b71006d4fc",
+             "device": "iPhone 16 Pro, 1920x1080, 60 fps, HLG / Dolby Vision 8.4"},
+  "why": [
+    "0-1.4 s: other passengers' hands and phones, the boat rail and a person on the right: left out.",
+    "1.5-8.1 s: the whale's back rolls from left to right; a sleeve shows in the bottom-left corner until 3.0 s, so the crop starts 10% in and stops at 68% of the height.",
+    "8.2-9.4 s: a hand holding a phone covers the left third: cut.",
+    "9.5-10.45 s: the dive; the camera has tilted, so this crop sits lower (27-82% of the height); the hand is only in the bottom-left corner, outside it.",
+    "Checked frame by frame at 4 fps after cutting: no people in any frame."
+  ],
+  "segments": [
+    {"startS": 1.5, "endS": 8.1, "crop": [0.1, 0.13, 0.8, 0.55]},
+    {"startS": 9.5, "endS": 10.45, "crop": [0.1, 0.27, 0.8, 0.55]}
+  ],
+  "crossfadeS": 0.3,
+  "speed": 0.5,
+  "width": 1920,
+  "fps": 30,
+  "crf": 24,
+  "maxrateKbps": 6000,
+  "posterS": 1.6
+}

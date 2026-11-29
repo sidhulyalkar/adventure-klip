@@ -1,0 +1,18 @@
+{
+  "version": "klip-feature-recipe-v1",
+  "name": "blue-whale-close",
+  "title": "Blue whale, the blow and the back, Los Cabos (2025-12-21)",
+  "source": {"file": "IMG_9001.MOV", "sha256": "2d06b4e3d58866c8512788e4429b8ffec3b4cdf177484bca5d072ec3c4d1119a",
+             "device": "iPhone 16 Pro, 494x1076 (edited crop), 60 fps, HLG / Dolby Vision 8.4"},
+  "why": [
+    "0-8.0 s: the blow, then the long mottled back close up; no people in frame.",
+    "8.25-8.5 s: the boat's edge enters bottom-left: cut there."
+  ],
+  "segments": [{"startS": 0.0, "endS": 8.0, "crop": [0, 0, 1, 1]}],
+  "speed": 0.5,
+  "width": 494,
+  "fps": 30,
+  "crf": 24,
+  "maxrateKbps": 6000,
+  "posterS": 3.2
+}
