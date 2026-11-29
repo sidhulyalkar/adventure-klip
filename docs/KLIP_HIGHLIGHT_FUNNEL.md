@@ -198,3 +198,14 @@ Status: implemented, synthetic CI passed. Not yet run on footage.
 * No touching or holding claims, and nothing about the camera wearer's hands, feet or gear.
 * The describer names animals as specifically as it can, with counts, or says "an
   unidentified animal".
+
+## Featured clips from other cameras (recipes)
+
+Phone footage outside the DJI library (the Los Cabos blue whale, iPhone 16 Pro, HLG / Dolby
+Vision) is cut by a written recipe: `scripts/klip_feature_clip.py --recipe ... --source ...`.
+A recipe names its source by SHA-256 and lists the segments to keep, each with a crop box
+that frames the subject and leaves out other people, hands and the boat, with a `why` line per
+decision. HDR is tone-mapped to SDR, 60 fps sources can play at half speed, and audio and all
+metadata (GPS included) are removed. Recipes live in `docs/feature-recipes/`; the outputs are
+not committed here. Status: implemented, synthetic CI passed, real-media run on the two whale
+clips (frames checked at 4 fps for people; none).
