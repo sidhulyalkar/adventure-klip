@@ -118,7 +118,11 @@ def review_evidence(labels: list[dict]) -> list[dict]:
         out.append(_ev(l["sourceSha256"], start, end, judgment, "review", l["item"],
                        trimmed=trimmed, what=l.get("what") or [], stars=stars,
                        note=l.get("note") or None, moreBefore=bool(l.get("moreBefore")),
-                       moreAfter=bool(l.get("moreAfter")), order=order))
+                       moreAfter=bool(l.get("moreAfter")), order=order,
+                       **({"description": {"check": l["descriptionCheck"],
+                                           "key": l.get("descriptionKey"),
+                                           "model": l.get("descriptionModel")}}
+                          if l.get("descriptionCheck") else {})))
     return out
 
 
@@ -220,6 +224,10 @@ def moment(group: list[dict]) -> dict:
         "modelWhat": sorted({w for e in group if e["source"] == "search"
                              for w in e.get("what") or []}),
         "notes": [e["note"] for e in group if e.get("note")],
+        # The owner's latest verdict on a model description of this clip (right / partly /
+        # wrong) and which cached description it was about. The description stays a model's.
+        "descriptionCheck": max((e for e in group if e.get("description")),
+                                key=lambda e: e.get("order", -1), default={}).get("description"),
         "preferredOver": counts["preferred"], "lostTo": counts["not_preferred"],
         "evidence": [{k: e[k] for k in ("source", "ref", "judgment", "startMs", "endMs")}
                      for e in group],

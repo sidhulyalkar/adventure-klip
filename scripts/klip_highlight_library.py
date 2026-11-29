@@ -563,6 +563,25 @@ def _describe(m: dict, titles: dict) -> dict:
             "date": m.get("day"), "tags": seen}
 
 
+CONFIRMED_FIELDS = ("animal", "count", "behaviour", "behaviourNote", "lifeStage", "setting",
+                    "description")
+
+
+def _confirmed(m: dict, reports: Path) -> dict | None:
+    """A model's description of this moment, only when the owner marked it right. Partly
+    right or wrong descriptions never leave Klip. Carries the model and cache key so the site
+    can say who wrote it and who checked it."""
+    check = m.get("descriptionCheck") or {}
+    if check.get("check") != "right" or not check.get("key") or not check.get("model"):
+        return None
+    rec = _read(notes.notes_folder(reports / FOLDER, check["model"]) / f'{check["key"]}.json')
+    if not rec or rec.get("key") != check["key"] or not rec.get("answer"):
+        return None
+    answer = rec["answer"]
+    return {**{k: answer[k] for k in CONFIRMED_FIELDS if answer.get(k) not in (None, "")},
+            "model": check["model"], "key": check["key"], "checkedBy": "owner"}
+
+
 def _owner_rows(library: dict, args) -> list[dict]:
     rows = []
     for m in library["moments"]:
@@ -642,6 +661,9 @@ def cmd_showcase(args) -> dict:
                 "video": base + f"{name}.mp4", "poster": base + f"{name}.jpg",
                 **({"animal": animal, "animalName": animals.NAMES[animal]} if animal else {}),
                 **({"note": m["notes"][-1]} if args.include_notes and m.get("notes") else {})}
+        seen = _confirmed(m, Path(args.reports))
+        if seen:
+            item["seen"] = seen
         if own and whole:
             copy(whole, exports / seq_name, seq_name)
             item["sequence"] = {"video": base + f"{seq_name}.mp4", "parts": seq["of"],
