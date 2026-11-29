@@ -190,6 +190,42 @@ def test_ratings_separate_highlights_from_memories_and_linked_moments_form_seque
     assert apart["sequences"] == [] and all("sequence" not in m for m in apart["moments"])
 
 
+def test_only_descriptions_the_owner_marked_right_reach_the_showcase(tmp_path):
+    from adventure_intelligence import animal_notes as notes
+    from adventure_intelligence import highlight_library as lib
+    cli = _cli()
+
+    def label(s, when, check, key):
+        return {"item": f"i{s}", "sourceSha256": A, "startMs": s, "endMs": s + 5000,
+                "decision": "keep", "stars": 4, "what": ["manta_ray"], "importedAt": when,
+                "descriptionCheck": check, "descriptionKey": key, "descriptionModel": "qwen:8b"}
+    labels = [label(0, "2026-01-02", "right", "k1"),      # the later verdict wins...
+              label(0, "2026-01-01", "wrong", "k1"),
+              label(60000, "2026-01-01", "partly", "k2"),
+              {**label(120000, "2026-01-01", "right", "k3"), "descriptionCheck": None}]
+    ctx = {A: {"sport": "snorkeling", "outing": "o1", "file": "DJI_20241225100000_0001_D.MP4"}}
+    by = {m["startMs"]: m for m in lib.build(lib.review_evidence(labels), ctx)["moments"]}
+    assert by[0]["descriptionCheck"] == {"check": "right", "key": "k1", "model": "qwen:8b"}
+    assert by[60000]["descriptionCheck"]["check"] == "partly"
+    assert by[120000]["descriptionCheck"] is None                # never checked
+
+    reports = tmp_path / "reports"
+    folder = notes.notes_folder(reports / cli.FOLDER, "qwen:8b")
+    folder.mkdir(parents=True)
+    answer = {"animal": "manta_ray", "count": 1, "behaviour": "at_cleaning_station",
+              "behaviourNote": "Hovers over a coral head.", "lifeStage": "adult", "setting": "",
+              "description": "A manta hovering over a coral head while small fish pick at it."}
+    for k in ("k1", "k2"):
+        (folder / f"{k}.json").write_text(json.dumps({"key": k, "answer": answer}))
+    seen = cli._confirmed(by[0], reports)
+    assert seen["behaviour"] == "at_cleaning_station" and seen["checkedBy"] == "owner"
+    assert seen["model"] == "qwen:8b" and "setting" not in seen           # empty fields dropped
+    assert cli._confirmed(by[60000], reports) is None                     # partly right stays home
+    assert cli._confirmed(by[120000], reports) is None
+    (folder / "k1.json").write_text(json.dumps({"key": "other", "answer": answer}))
+    assert cli._confirmed(by[0], reports) is None                         # cache mismatch
+
+
 @needs_ffmpeg
 def test_a_sequence_exports_one_span_per_recording_joined_in_order(tmp_path):
     a = _video(tmp_path / "a.mp4", 20)
