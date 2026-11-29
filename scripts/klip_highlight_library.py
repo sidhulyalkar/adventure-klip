@@ -290,7 +290,9 @@ def cmd_animals(args) -> dict:
             got = clips(x)
             hint = (f'your pick, {"★%g" % x["stars"] if x.get("stars") else "unrated"}'
                     if role == "pick" else
-                    f'not judged yet; {x["guessFrom"]} guess: {animals.NAMES[x["animal"]].lower()}')
+                    (f'not judged yet; a ray: the search and verifier disagree on which'
+                     if x["animal"] == "ray" else
+                     f'not judged yet; {x["guessFrom"]} guess: {animals.NAMES[x["animal"]].lower()}'))
             items[key] = {
                 "role": "animal_hunt", "kind": "owner_pick" if role == "pick" else "to_review",
                 "sport": args.sport, "sourceSha256": x["sourceSha256"], "file": x.get("file"),

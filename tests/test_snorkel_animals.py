@@ -74,10 +74,16 @@ def test_hunt_shows_unjudged_clips_by_best_guess_and_never_reshows_judged_ones()
                "empty": {"status": "accepted", "verdict": "rejected", "animal": "no_animal"}}
     hunt = animals.hunt(library, candidates, results, fresh_per_animal=5)
     by = {s["animal"]: s for s in hunt["sections"]}
-    assert list(by) == ["manta_ray", "stingray", "sea_turtle"]
+    assert list(by) == ["manta_ray", "ray", "sea_turtle"]
     assert [m["stars"] for m in by["manta_ray"]["picks"]] == [5]
     assert [c["id"] for c in by["manta_ray"]["fresh"]] == ["ray-b"]
-    assert [(c["id"], c["guessFrom"]) for c in by["stingray"]["fresh"]] == [("ray-a", "verifier")]
+    # search: manta, verifier: stingray -> only "a ray"
+    assert [(c["id"], c["guessFrom"]) for c in by["ray"]["fresh"]] == [
+        ("ray-a", "search and verifier disagree")]
+    agree = {"ray-a": {"status": "accepted", "verdict": "verified", "animal": "manta_ray"}}
+    assert animals.guess(candidates[2], agree["ray-a"]) == ("manta_ray", "verifier")
+    shark = {"status": "accepted", "verdict": "verified", "animal": "stingray"}
+    assert animals.guess(candidates[1], shark) == ("stingray", "verifier")
     assert [c["id"] for c in by["sea_turtle"]["fresh"]] == ["turtle"]
 
 

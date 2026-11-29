@@ -15,12 +15,14 @@ VERSION = "klip-snorkel-animals-v1"
 ANIMALS = {"manta_ray": "manta_ray", "eagle_ray": "eagle_ray", "stingray": "stingray",
            "shark": "shark", "sea_turtle": "sea_turtle", "dolphin": "dolphin",
            "octopus": "octopus", "eel": "eel", "fish_school": "fish", "other_animal": "fish"}
-ORDER = ("manta_ray", "eagle_ray", "stingray", "shark", "sea_turtle", "dolphin", "octopus",
+ORDER = ("manta_ray", "eagle_ray", "stingray", "ray", "shark", "sea_turtle", "dolphin", "octopus",
          "eel", "fish")
 NAMES = {"manta_ray": "Manta ray", "eagle_ray": "Eagle ray", "stingray": "Stingray",
+         "ray": "Rays, species unsure",
          "shark": "Shark", "sea_turtle": "Sea turtle", "dolphin": "Dolphin",
          "octopus": "Octopus", "eel": "Eel", "fish": "Fish and reef life"}
 OWNER_TIERS = ("owner_best", "owner_keep", "owner_maybe")
+RAYS = ("manta_ray", "eagle_ray", "stingray")
 
 
 def animals_of(ticks) -> list[str]:
@@ -47,13 +49,18 @@ def pick_rank(m: dict) -> tuple:
 def guess(candidate: dict, result: dict | None) -> tuple[str | None, str]:
     """(animal, where the guess came from) for a search proposal; None if the verifier saw no
     animal in it."""
+    search = ANIMALS.get(candidate.get("top") or "")
     if result and result.get("status") in ("accepted", "repaired"):
         animal = result.get("animal")
         if animal == "no_animal":
             return None, "verifier"
+        # On the owner's own clips the verifier's "stingray" also covered eagle rays and
+        # mantas, so a ray the search and verifier name differently is only "a ray".
+        if animal in RAYS and search in RAYS and animal != search:
+            return "ray", "search and verifier disagree"
         if ANIMALS.get(animal or ""):
             return ANIMALS[animal], "verifier"
-    return ANIMALS.get(candidate.get("top") or ""), "search"
+    return search, "search"
 
 
 def best_by_animal(library: dict, *, sport: str = "snorkeling", per_animal: int = 3,
