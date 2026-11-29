@@ -29,7 +29,7 @@ DECISIONS = ("keep", "maybe", "skip")
 STARS = (1, 2, 3, 4, 5)
 WHAT = {
     "snorkeling": ["manta_ray", "eagle_ray", "stingray", "shark", "sea_turtle", "octopus",
-                   "dolphin", "eel", "fish_school", "other_animal", "companion", "reef_or_scenery",
+                   "dolphin", "eel", "needlefish", "fish_school", "other_animal", "companion", "reef_or_scenery",
                    "nothing_special", "bad_footage"],
     "ski": ["speed", "jump", "powder", "trees", "steep", "friend", "full_run", "crash",
             "scenery", "lift_or_line", "nothing_special", "bad_footage"],
@@ -47,7 +47,7 @@ def what_for(sport: str | None) -> list[str]:
     key = SPORT_ALIASES.get(sport or "", sport or "")
     return WHAT.get(key) or WHAT["other"]
 ANIMAL_WHAT = {"manta_ray", "eagle_ray", "stingray", "shark", "sea_turtle", "octopus",
-               "dolphin", "eel", "other_animal"}
+               "dolphin", "eel", "needlefish", "other_animal"}
 REJECTED_SHARE = 0.15
 
 

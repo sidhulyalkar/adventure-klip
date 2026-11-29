@@ -179,3 +179,66 @@ def test_recordings_in_folders_without_a_sources_file_are_found_via_the_catalog(
     assert got[A]["file"] == "DJI_A.MP4" and got[A]["pathFrom"] == "catalog"
     assert [(a, b) for a, b, _ in got[A]["proxies"]] == [(1000, 9000)]
     assert got[B]["file"] == "DJI_B.MP4" and got[B]["sport"] == "ski"   # relabel wins
+
+
+def test_kept_moments_that_still_overlap_are_joined_so_no_footage_repeats():
+    # 409-417 s and 413-429 s share 4 s: half of the shorter window, just under clustering.
+    labels = [{"item": "t1", "sourceSha256": A, "startMs": 409_400, "endMs": 417_200,
+               "decision": "keep", "stars": 5, "what": ["sea_turtle"]},
+              {"item": "t2", "sourceSha256": A, "startMs": 413_500, "endMs": 429_000,
+               "decision": "keep", "stars": 4, "what": ["sea_turtle"]},
+              {"item": "t3", "sourceSha256": A, "startMs": 500_000, "endMs": 510_000,
+               "decision": "keep", "stars": 4},
+              {"item": "s1", "sourceSha256": A, "startMs": 428_000, "endMs": 440_000,
+               "decision": "skip"}]
+    assert len(lib.cluster(lib.review_evidence(labels))) == 4
+    got = lib.build(lib.review_evidence(labels), {})
+    windows = [(m["startMs"], m["endMs"], m["windowBasis"]) for m in got["moments"]]
+    assert windows == [(409_400, 429_000, "owner_merged"), (500_000, 510_000, "owner_judged")]
+    joined = got["moments"][0]
+    assert joined["tier"] == "owner_best" and joined["stars"] == 4.5
+    assert len(joined["evidence"]) == 2
+    assert got["counts"]["excludedSkipped"] == 1      # the skip was never kept: stays apart
+
+
+def test_settle_clears_a_conflict_either_way(tmp_path, capsys):
+    cli = _cli()
+    reports = tmp_path / "reports"
+    ledgers = reports / "owner-ledgers"
+    ledgers.mkdir(parents=True)
+    rows = [screen("d", 0, [clip(A, 0, 10000), clip(A, 40000, 50000)], keep=[0], n=1),
+            screen("e", 0, [clip(A, 0, 10000), clip(A, 40000, 50000)], keep=[1], n=2)]
+    (ledgers / "owner-pairs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert cli.main(["build", "--reports", str(reports), "--owner-only"]) == 0
+    assert json.loads(capsys.readouterr().out)["counts"]["conflicts"] == 2
+
+    assert cli.main(["conflicts", "--reports", str(reports)]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert listed["conflicts"] == 2
+    assert all({said.split()[0] for said in m["youSaid"]} == {"keep", "skip"}
+               for m in listed["moments"])
+    ids = [m["moment"].rsplit("#", 1)[1] for m in listed["moments"]]
+
+    assert cli.main(["settle", "--reports", str(reports), "--moment", ids[0][:8],
+                     "--decision", "keep", "--stars", "4"]) == 0
+    capsys.readouterr()
+    assert cli.main(["settle", "--reports", str(reports), "--moment", ids[1][:8],
+                     "--decision", "skip"]) == 0
+    capsys.readouterr()
+    assert cli.main(["build", "--reports", str(reports), "--owner-only"]) == 0
+    built = json.loads(capsys.readouterr().out)
+    assert built["counts"]["conflicts"] == 0
+    assert built["counts"]["ownerMoments"] == 1 and built["counts"]["excludedSkipped"] == 1
+    library = json.loads((reports / "highlight-library-v1" / "library.json").read_text())
+    [m] = library["moments"]
+    assert m["id"] == ids[0] and m["settled"] == "keep" and m["setAside"] == 1
+    assert m["stars"] == 4.0
+    assert cli.main(["conflicts", "--reports", str(reports)]) == 0
+    assert json.loads(capsys.readouterr().out) == {"conflicts": 0, "moments": []}
+
+
+def test_needlefish_is_a_snorkeling_tick_and_counts_as_reef_life():
+    from adventure_intelligence import snorkel_animals as animals
+    assert "needlefish" in review.what_for("snorkeling")
+    assert "needlefish" in review.ANIMAL_WHAT
+    assert animals.animals_of(["manta_ray", "needlefish"]) == ["manta_ray", "fish"]
