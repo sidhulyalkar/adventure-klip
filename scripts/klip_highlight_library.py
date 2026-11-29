@@ -8,6 +8,8 @@
                     with --trusted-source-root, moments no review clip covers are cut from the
                     original with a few seconds of context, so every moment can be watched
     import-answers  store that page's answers; the next build picks them up
+    conflicts       moments you have both kept and skipped, with every answer you gave
+    settle          your final word on one of them (keep / maybe / skip)
     export          cut each kept moment exactly to its window from the original: a master at
                     full resolution, a 1080p web file without camera metadata, a poster frame
     showcase        the best exported moments as a dark gallery page plus highlights.json and
@@ -451,6 +453,52 @@ def cmd_adjust(args) -> dict:
             "next": "build, then export: the new window is cut as a new moment"}
 
 
+def _said(e: dict) -> str:
+    return f'{e["judgment"]} on {e["source"]} {e["ref"]} ({e["startMs"] / 1000:.0f}-{e["endMs"] / 1000:.0f}s)'
+
+
+def cmd_conflicts(args) -> dict:
+    """Moments you have both kept and skipped, with every answer you gave, best first. Export
+    leaves them out until you settle them."""
+    library = _library(args.reports)
+    rows = [m for m in library["moments"] if m.get("conflict")]
+    return {"conflicts": len(rows), "moments": [
+        {"moment": f'{_line(m)} #{m["id"]}',
+         "youSaid": [_said(e) for e in m["evidence"] if e["judgment"] in ("best", "keep", "maybe", "skip")],
+         **({"notes": m["notes"]} if m.get("notes") else {}),
+         "settle": f'settle --reports "$R" --moment {m["id"]} --decision keep|skip'}
+        for m in rows],
+        **({"next": "settle each, then build"} if rows else {})}
+
+
+def cmd_settle(args) -> dict:
+    """Your final word on a moment: keep sets aside its skips, skip sets aside its keeps
+    (a new owner label; nothing earlier is deleted)."""
+    library = _library(args.reports)
+    hits = [m for m in library["moments"] + library.get("excluded", [])
+            if m["id"].startswith(args.moment)]
+    if len(hits) != 1:
+        raise ValueError(f"{len(hits)} moments match {args.moment}; give more of the id "
+                         "from `conflicts` or `top --ids`")
+    m = hits[0]
+    stars = args.stars if args.stars else (round(m["stars"]) if m.get("stars") else None)
+    if args.decision == "skip":
+        stars = None
+    item = {"item": f'settle:{m["id"]}', "sourceSha256": m["sourceSha256"],
+            "startMs": m["startMs"], "endMs": m["endMs"], "sport": m.get("sport"),
+            "decision": args.decision, "what": m.get("what") or [],
+            "bestStartMs": m["startMs"] if args.decision != "skip" else None,
+            "bestEndMs": m["endMs"] if args.decision != "skip" else None,
+            "trimSides": "both" if args.decision != "skip" else None,
+            "moreBefore": False, "moreAfter": False, "stars": stars,
+            "note": args.note or "", "settles": True}
+    raw = json.dumps(item, sort_keys=True).encode()
+    result = owner_labels.append(args.reports, "highlight", deck="settle",
+                                 answers_sha256=hashlib.sha256(raw).hexdigest(), items=[item])
+    return {**result, "moment": _line(m) if "tier" in m else m["id"], "decision": args.decision,
+            "next": "build"}
+
+
 def _causes(errors) -> dict:
     """Error messages counted by cause, without file names."""
     out: dict[str, int] = {}
@@ -765,7 +813,8 @@ def cmd_import(args) -> dict:
 
 COMMANDS = {"build": cmd_build, "top": cmd_top, "page": cmd_page, "import-answers": cmd_import,
             "export": cmd_export, "showcase": cmd_showcase, "animals": cmd_animals,
-            "adjust": cmd_adjust, "describe": cmd_describe}
+            "adjust": cmd_adjust, "describe": cmd_describe, "conflicts": cmd_conflicts,
+            "settle": cmd_settle}
 
 
 def parser() -> argparse.ArgumentParser:
@@ -811,6 +860,12 @@ def parser() -> argparse.ArgumentParser:
             s.add_argument("--deck", help="an animals page's deck id (default: the newest)")
             s.add_argument("--max-calls", type=int, help="at most this many model calls")
             s.add_argument("--timeout", type=int, default=300)
+        if name == "settle":
+            s.add_argument("--moment", required=True, help="moment id (or its start), from `conflicts`")
+            s.add_argument("--decision", required=True, choices=["keep", "maybe", "skip"])
+            s.add_argument("--stars", type=int, choices=[1, 2, 3, 4, 5],
+                           help="default: the moment's current rating")
+            s.add_argument("--note")
         if name == "adjust":
             s.add_argument("--moment", help="moment id (or its start), from `top --ids`")
             s.add_argument("--file", help="or: the recording's file name ...")

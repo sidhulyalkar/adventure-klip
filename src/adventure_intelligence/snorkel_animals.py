@@ -14,7 +14,7 @@ VERSION = "klip-snorkel-animals-v1"
 # Owner tick -> animal. "fish" gathers reef fish (needlefish, angelfish, schools).
 ANIMALS = {"manta_ray": "manta_ray", "eagle_ray": "eagle_ray", "stingray": "stingray",
            "shark": "shark", "sea_turtle": "sea_turtle", "dolphin": "dolphin",
-           "octopus": "octopus", "eel": "eel", "fish_school": "fish", "other_animal": "fish"}
+           "octopus": "octopus", "eel": "eel", "needlefish": "fish", "fish_school": "fish", "other_animal": "fish"}
 ORDER = ("manta_ray", "eagle_ray", "stingray", "ray", "shark", "sea_turtle", "dolphin", "octopus",
          "eel", "fish")
 NAMES = {"manta_ray": "Manta ray", "eagle_ray": "Eagle ray", "stingray": "Stingray",

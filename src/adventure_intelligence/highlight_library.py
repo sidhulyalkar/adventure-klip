@@ -17,7 +17,10 @@ its evidence listed with provenance. The strongest owner evidence sets its tier:
     to_review     only model proposals (verified by stage B), never judged by the owner
 
 A moment the owner only ever skipped is excluded (and listed as such). A moment kept once
-and skipped once is kept and flagged as a conflict, for the owner to settle on the page.
+and skipped once is kept and flagged as a conflict until the owner settles it (`settle`):
+his latest settling answer sets aside the judgments it disagrees with, which stay listed.
+Kept moments of one recording that still overlap are joined into one over both windows, so
+an export never repeats footage.
 
 The library is derived: it never rewrites a ledger and is rebuilt from them each time.
 """
@@ -118,7 +121,8 @@ def review_evidence(labels: list[dict]) -> list[dict]:
         out.append(_ev(l["sourceSha256"], start, end, judgment, "review", l["item"],
                        trimmed=trimmed, what=l.get("what") or [], stars=stars,
                        note=l.get("note") or None, moreBefore=bool(l.get("moreBefore")),
-                       moreAfter=bool(l.get("moreAfter")), order=order))
+                       moreAfter=bool(l.get("moreAfter")), order=order,
+                       settles=bool(l.get("settles"))))
     return out
 
 
@@ -187,9 +191,15 @@ def _window(group: list[dict]) -> tuple[int, int, str]:
     return e["startMs"], e["endMs"], "proposal"
 
 
-def moment(group: list[dict]) -> dict:
-    counts = Counter(e["judgment"] for e in group)
-    stars = [e["stars"] for e in group if e.get("stars")]
+def moment(group: list[dict], window: tuple[int, int, str] | None = None) -> dict:
+    # The owner's latest settling answer sets aside the judgments it disagrees with.
+    settle = max((e for e in group if e.get("settles")), key=lambda e: e.get("order", -1),
+                 default=None)
+    judged = group if settle is None else [
+        e for e in group if e["judgment"] not in (*POSITIVE, "skip")
+        or (e["judgment"] == "skip") == (settle["judgment"] == "skip")]
+    counts = Counter(e["judgment"] for e in judged)
+    stars = [e["stars"] for e in judged if e.get("stars")]
     if counts["best"]:
         tier = "owner_best"
     elif counts["keep"]:
@@ -202,7 +212,7 @@ def moment(group: list[dict]) -> dict:
         tier = "to_review"
     else:
         tier = None                       # only soft tap preferences
-    start, end, basis = _window(group)
+    start, end, basis = window or _window(group)
     sha = group[0]["sourceSha256"]
     rating = round(sum(stars) / len(stars), 2) if stars else None
     return {
@@ -211,6 +221,8 @@ def moment(group: list[dict]) -> dict:
         "tier": tier,
         "conflict": bool((counts["best"] or counts["keep"]) and counts["skip"]),
         "judgments": dict(counts),
+        "settled": settle["judgment"] if settle else None,
+        "setAside": len(group) - len(judged),
         "stars": rating,
         "purpose": purpose(tier, rating),
         "wantMore": {"before": any(e.get("moreBefore") for e in group),
@@ -224,6 +236,32 @@ def moment(group: list[dict]) -> dict:
         "evidence": [{k: e[k] for k in ("source", "ref", "judgment", "startMs", "endMs")}
                      for e in group],
     }
+
+
+OWNER = ("owner_best", "owner_keep", "owner_maybe")
+
+
+def merge_overlapping(groups: list[list[dict]]) -> list[dict]:
+    """Moments from clustered evidence, with kept moments of one recording whose windows
+    still overlap (by less than SAME_MOMENT, so clustering left them apart) joined into one
+    over both windows. Exporting both would repeat the shared footage."""
+    out, kept = [], defaultdict(list)
+    for group in groups:
+        m = moment(group)
+        (kept[m["sourceSha256"]] if m["tier"] in OWNER else out).append((m, group))
+    for sha in sorted(kept):
+        rows = sorted(kept[sha], key=lambda r: (r[0]["startMs"], r[0]["endMs"]))
+        cur, cur_group = rows[0]
+        for m, group in rows[1:]:
+            if m["startMs"] < cur["endMs"]:
+                cur_group = cur_group + group
+                cur = moment(cur_group, (min(cur["startMs"], m["startMs"]),
+                                         max(cur["endMs"], m["endMs"]), "owner_merged"))
+                continue
+            out.append((cur, cur_group))
+            cur, cur_group = m, group
+        out.append((cur, cur_group))
+    return [m for m, _ in out]
 
 
 def purpose(tier: str | None, stars: float | None) -> str | None:
@@ -298,8 +336,7 @@ def score(m: dict) -> float:
 def build(evidence: list[dict], context: dict[str, dict]) -> dict:
     """context: sha -> {sport, outing, day, file, heldOut, tags} for display and grouping."""
     moments, excluded = [], []
-    for group in cluster(evidence):
-        m = moment(group)
+    for m in merge_overlapping(cluster(evidence)):
         m.update({k: (context.get(m["sourceSha256"]) or {}).get(k)
                   for k in ("sport", "outing", "day", "file", "heldOut", "tags")})
         (moments if m["tier"] else excluded).append(m)
