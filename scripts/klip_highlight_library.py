@@ -481,9 +481,9 @@ def cmd_settle(args) -> dict:
         raise ValueError(f"{len(hits)} moments match {args.moment}; give more of the id "
                          "from `conflicts` or `top --ids`")
     m = hits[0]
-    stars = args.stars if args.stars else (round(m["stars"]) if m.get("stars") else None)
-    if args.decision == "skip":
-        stars = None
+    # No rating unless given: the moment's ratings already count, and repeating them (or the
+    # ratings of the answers this sets aside) would weigh them twice.
+    stars = args.stars if args.decision != "skip" else None
     item = {"item": f'settle:{m["id"]}', "sourceSha256": m["sourceSha256"],
             "startMs": m["startMs"], "endMs": m["endMs"], "sport": m.get("sport"),
             "decision": args.decision, "what": m.get("what") or [],
@@ -864,7 +864,7 @@ def parser() -> argparse.ArgumentParser:
             s.add_argument("--moment", required=True, help="moment id (or its start), from `conflicts`")
             s.add_argument("--decision", required=True, choices=["keep", "maybe", "skip"])
             s.add_argument("--stars", type=int, choices=[1, 2, 3, 4, 5],
-                           help="default: the moment's current rating")
+                           help="also rate it (default: no new rating; earlier ratings stand)")
             s.add_argument("--note")
         if name == "adjust":
             s.add_argument("--moment", help="moment id (or its start), from `top --ids`")
