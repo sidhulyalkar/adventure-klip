@@ -55,7 +55,8 @@ def test_owner_ticks_pick_the_best_of_each_animal_and_verifier_guesses_stay_apar
     manta = best["manta_ray"][0]
     assert manta["what"] == ["manta_ray"] and manta["modelWhat"] == ["eagle_ray"]
     every = animals.best_by_animal(library, purposes=("highlight", "keep", "memory"))
-    assert "fish" in every
+    assert "other_animal" in every
+    assert "fish" not in every
 
 
 def test_hunt_shows_unjudged_clips_by_best_guess_and_never_reshows_judged_ones():
@@ -264,3 +265,13 @@ def test_describe_adds_model_notes_and_species_facts_to_the_same_page(tmp_path, 
     assert cli.main(["import-answers", "--reports", str(reports), "--answers", str(f)]) == 0
     labels = review.owner_labels.load(reports, "highlight")
     assert labels[-1]["descriptionCheck"] == "partly" and labels[-1]["descriptionModel"]
+
+
+def test_uncapped_animals_and_distinct_needlefish():
+    labels = [_label(A, i * 30000, i * 30000 + 10000, stars=5,
+                     what=["needlefish", "manta_ray"]) for i in range(5)]
+    library = lib.build(lib.review_evidence(labels), CTX)
+    all_picks = animals.best_by_animal(library, per_animal=0)
+    assert len(all_picks["needlefish"]) == len(all_picks["manta_ray"]) == 5
+    assert "fish" not in all_picks
+    assert len(animals.best_by_animal(library, per_animal=2)["needlefish"]) == 2
