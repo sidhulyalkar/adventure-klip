@@ -52,9 +52,10 @@ def verify(path):
         raise ValueError(f"location metadata: {path.name}")
 
 
-def plan(folders):
+def plan(folders, approved_reels=()):
     assets = {}
     seen_sports = set()
+    found_reels = set()
 
     def add(path, albums):
         h = digest(path)
@@ -87,6 +88,14 @@ def plan(folders):
             add(source(folder, c["video"]), albums)
             # Full sequences and reels may contain additional unreviewed frames.
             # Only stage the exact kept clips automatically.
+        if doc.get("reel"):
+            reel = source(folder, doc["reel"]["video"])
+            h = digest(reel)
+            if h in approved_reels:
+                add(reel, {f"Klip | {title} | Highlight reels"})
+                found_reels.add(h)
+    if set(approved_reels) != found_reels:
+        raise ValueError("approved reel digest not found in supplied collections")
     return assets
 
 
@@ -135,8 +144,10 @@ def main():
     p.add_argument("--collection", type=Path, action="append", required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--approve-reel-sha256", action="append", default=[],
+                   help="exact SHA-256 of a separately watched and approved compilation")
     a = p.parse_args()
-    assets = plan(a.collection)
+    assets = plan(a.collection, a.approve_reel_sha256)
     if not a.dry_run:
         write(assets, a.out)
     print(json.dumps({"videos": len(assets),
