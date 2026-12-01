@@ -11,16 +11,17 @@ from .highlight_library import SAME_MOMENT
 
 VERSION = "klip-snorkel-animals-v1"
 
-# Owner tick -> animal. "fish" gathers reef fish (needlefish, angelfish, schools).
+# Owner tick -> animal. Unknown animals are not silently assigned to reef fish.
 ANIMALS = {"manta_ray": "manta_ray", "eagle_ray": "eagle_ray", "stingray": "stingray",
            "shark": "shark", "sea_turtle": "sea_turtle", "dolphin": "dolphin",
-           "octopus": "octopus", "eel": "eel", "needlefish": "fish", "fish_school": "fish", "other_animal": "fish"}
+           "octopus": "octopus", "eel": "eel", "needlefish": "needlefish", "fish_school": "fish", "other_animal": "other_animal"}
 ORDER = ("manta_ray", "eagle_ray", "stingray", "ray", "shark", "sea_turtle", "dolphin", "octopus",
-         "eel", "fish")
+         "eel", "needlefish", "fish", "other_animal")
 NAMES = {"manta_ray": "Manta ray", "eagle_ray": "Eagle ray", "stingray": "Stingray",
          "ray": "Rays, species unsure",
          "shark": "Shark", "sea_turtle": "Sea turtle", "dolphin": "Dolphin",
-         "octopus": "Octopus", "eel": "Eel", "fish": "Fish and reef life"}
+         "octopus": "Octopus", "eel": "Eel", "needlefish": "Needlefish", "fish": "Fish and reef life",
+         "other_animal": "Unidentified marine animal"}
 OWNER_TIERS = ("owner_best", "owner_keep", "owner_maybe")
 RAYS = ("manta_ray", "eagle_ray", "stingray")
 
@@ -73,8 +74,8 @@ def best_by_animal(library: dict, *, sport: str = "snorkeling", per_animal: int 
             and m.get("purpose") in purposes and "bad_footage" not in (m.get("what") or [])]
     for m in sorted(rows, key=pick_rank):
         for a in animals_of(m.get("what")):
-            if len(out.setdefault(a, [])) < per_animal:
-                out[a].append(m)
+            if per_animal == 0 or len(out.setdefault(a, [])) < per_animal:
+                out.setdefault(a, []).append(m)
     return {a: out[a] for a in ORDER if out.get(a)}
 
 
