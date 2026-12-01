@@ -273,3 +273,143 @@ def export_sequence(parts: list[tuple[Path, dict]], folder: Path, sequence_id: s
     tmp.write_text(json.dumps(record, indent=2), encoding="utf-8")
     tmp.replace(folder / "export.json")
     return {**record, "reused": False}
+
+
+# ---------------------------------------------------------------- compilation reels
+
+REEL_VERSION = "klip-highlight-reel-v1"
+
+
+@dataclass(frozen=True)
+class ReelProfile:
+    """How a compilation is encoded. Every clip is brought to one frame size, frame rate and
+    audio format, so the joins are plain stream copies. Changing a field makes a new reel."""
+    width: int = 1920
+    height: int = 1080
+    fps: int = 60
+    fade_s: float = 0.25
+    crf: int = 20
+    preset: str = "veryfast"
+    source: str = "web"                  # which export file each clip comes from: web | master
+
+    def settings(self) -> dict:
+        return {"version": REEL_VERSION, **self.__dict__}
+
+
+def has_audio(path: Path) -> bool:
+    job = subprocess.run([require_tool("ffprobe"), "-v", "error", "-select_streams", "a",
+                          "-show_entries", "stream=index", "-of", "csv=p=0", str(path)],
+                         capture_output=True, text=True, timeout=60, check=False)
+    return bool(job.stdout.strip())
+
+
+def normalize_clip(source: Path, dest: Path, profile: ReelProfile) -> float:
+    """One reel segment: letterboxed or pillarboxed to the reel's frame (never cropped or
+    stretched), resampled to its frame rate, 48 kHz stereo audio (silence if the clip has
+    none), a short fade in and out, no camera metadata. Returns the segment's seconds."""
+    seconds = probe(source).get("durationS")
+    if not seconds:
+        raise ValueError(f"cannot read the duration of {source.name}")
+    fade = max(0.0, min(profile.fade_s, seconds / 4))
+    w, h = profile.width, profile.height
+    vf = (f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+          f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={profile.fps},format=yuv420p")
+    af = "aformat=sample_rates=48000:channel_layouts=stereo"
+    if fade:
+        vf += f",fade=t=in:st=0:d={fade:.3f},fade=t=out:st={seconds - fade:.3f}:d={fade:.3f}"
+        af += f",afade=t=in:st=0:d={fade:.3f},afade=t=out:st={seconds - fade:.3f}:d={fade:.3f}"
+    audio_in = [] if has_audio(source) else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+    audio_map = "0:a:0" if not audio_in else "1:a:0"
+    partial = dest.with_suffix(".partial.mp4")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    _ffmpeg(["-i", str(source), *audio_in, "-t", f"{seconds:.3f}",
+             "-map", "0:v:0", "-map", audio_map, "-sn", "-dn",
+             "-map_metadata", "-1", "-map_chapters", "-1",
+             "-vf", vf, "-af", af, "-c:v", "libx264", "-preset", profile.preset,
+             "-crf", str(profile.crf), "-profile:v", "high", "-g", str(profile.fps * 2),
+             "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
+             "-video_track_timescale", "90000", "-movflags", "+faststart",
+             "-y", str(partial)], seconds)
+    if not partial.is_file() or partial.stat().st_size < 1000:
+        partial.unlink(missing_ok=True)
+        raise ValueError("segment encode produced no file")
+    partial.replace(dest)
+    return probe(dest).get("durationS") or seconds
+
+
+def _chapter_text(chapters: list[tuple[int, int, str]]) -> str:
+    def esc(s: str) -> str:
+        return "".join("\\" + c if c in "=;#\\\n" else c for c in s)
+    out = [";FFMETADATA1"]
+    for start, end, title in chapters:
+        out += ["[CHAPTER]", "TIMEBASE=1/1000", f"START={start}", f"END={end}",
+                f"title={esc(title)}"]
+    return "\n".join(out) + "\n"
+
+
+DEFAULT_REEL = ReelProfile()
+
+
+def compile_reel(clips: list[dict], folder: Path, profile: ReelProfile = DEFAULT_REEL) -> dict:
+    """Join clips into one reel.mp4 with a chapter per group (a ski day, say).
+
+    clips: in reel order, each {"path": export file, "sha256": its hash, "group": chapter
+    title, ...display fields}. Segments are cached by input hash and settings under
+    folder.parent/segments, so a reel with one clip more re-encodes only that clip. The reel
+    goes to its own folder named by what is in it; an existing reel is reused, never
+    overwritten. Inputs are exports, never camera originals."""
+    if not clips:
+        raise ValueError("no clips for the reel")
+    settings = profile.settings()
+    key = sha256(json.dumps({"settings": settings, "clips": [
+        (c["sha256"], c["group"]) for c in clips]}).encode()).hexdigest()[:12]
+    folder = Path(folder) / key
+    record = _read(folder / "reel.json")
+    if record and (folder / "reel.mp4").is_file():
+        return {**record, "reused": True}
+    cache = Path(folder).parent / "segments"
+    tag = sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()[:8]
+    timeline, at_ms, segments = [], 0, []
+    for c in clips:
+        seg = cache / f'{c["sha256"][:20]}-{tag}.mp4'
+        seconds = probe(seg).get("durationS") if seg.is_file() else None
+        if not seconds:
+            seconds = normalize_clip(Path(c["path"]), seg, profile)
+        ms = int(round(seconds * 1000))
+        segments.append(seg)
+        timeline.append({**{k: v for k, v in c.items() if k != "path"},
+                         "reelStartMs": at_ms, "reelEndMs": at_ms + ms})
+        at_ms += ms
+    chapters, run = [], None
+    for t in timeline:
+        if run and run[2] == t["group"]:
+            run[1] = t["reelEndMs"]
+        else:
+            run = [t["reelStartMs"], t["reelEndMs"], t["group"]]
+            chapters.append(run)
+    folder.mkdir(parents=True, exist_ok=True)
+    work = folder / "work.partial"
+    work.mkdir(exist_ok=True)
+    try:
+        listing = work / "list.txt"
+        listing.write_text("".join(f"file '{s.resolve()}'\n" for s in segments))
+        meta = work / "chapters.txt"
+        meta.write_text(_chapter_text([tuple(c) for c in chapters]), encoding="utf-8")
+        partial = folder / "reel.partial.mp4"
+        _ffmpeg(["-f", "concat", "-safe", "0", "-i", str(listing), "-i", str(meta),
+                 "-map", "0", "-map_metadata", "1", "-map_chapters", "1", "-c", "copy",
+                 "-movflags", "+faststart", "-y", str(partial)], at_ms / 1000)
+        partial.replace(folder / "reel.mp4")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    record = {"version": REEL_VERSION, "id": key, "settings": settings,
+              "durationS": round(at_ms / 1000, 2),
+              "chapters": [{"startMs": a, "endMs": b, "title": t} for a, b, t in chapters],
+              "clips": timeline,
+              "file": {"bytes": (folder / "reel.mp4").stat().st_size,
+                       "sha256": file_sha256(folder / "reel.mp4"),
+                       **probe(folder / "reel.mp4")}}
+    tmp = folder / "reel.json.tmp"
+    tmp.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    tmp.replace(folder / "reel.json")
+    return {**record, "reused": False}

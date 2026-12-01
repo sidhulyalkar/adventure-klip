@@ -14,6 +14,8 @@
                     full resolution, a 1080p web file without camera metadata, a poster frame
     showcase        the best exported moments as a dark gallery page plus highlights.json and
                     media/, ready to copy into a website (nothing is uploaded)
+    reel            one compilation video of a sport's exported highlights, in the order they
+                    happened, with a chapter per day (e.g. every ski highlight, day by day)
 
 Reads the ledgers and the review clips; never writes a ledger except through
 import-answers (append-only owner labels). Camera originals are only read, only under
@@ -28,6 +30,8 @@ import-answers (append-only owner labels). Camera originals are only read, only 
     $PY scripts/klip_highlight_library.py export --reports "$R" --trusted-source-root "$SRC" --dry-run
     $PY scripts/klip_highlight_library.py export --reports "$R" --trusted-source-root "$SRC"
     $PY scripts/klip_highlight_library.py showcase --reports "$R" --ledgers "$L" --limit 12
+    $PY scripts/klip_highlight_library.py reel --reports "$R" --ledgers "$L" --sport ski --dry-run
+    $PY scripts/klip_highlight_library.py reel --reports "$R" --ledgers "$L" --sport ski
 """
 from __future__ import annotations
 
@@ -833,10 +837,94 @@ def cmd_import(args) -> dict:
     return review.import_answers(args.reports, deck, answers, raw)
 
 
+# ---------------------------------------------------------------- compilation reel
+
+def _export_file(exports: Path, name: str, which: str) -> dict | None:
+    """An export's file, only if it is still the file that was recorded."""
+    record = _read(exports / name / "export.json")
+    info = (record or {}).get("files", {}).get(f"{which}.mp4")
+    path = exports / name / f"{which}.mp4"
+    if not info or not path.is_file() or path.stat().st_size != info["bytes"]:
+        return None
+    return {"path": str(path), "sha256": info["sha256"],
+            "durationS": info.get("durationS")}
+
+
+def _when(m: dict) -> tuple:
+    return (m.get("day") or "", lib.clock_ms(m.get("file")) or 0, m["startMs"])
+
+
+def _reel_plan(library: dict, args) -> tuple[list[dict], list[str]]:
+    """Reel entries in order, and the kept moments that have no export yet."""
+    exports = Path(args.reports) / FOLDER / "exports"
+    titles = _titles(args.ledgers or Path(args.reports) / "owner-ledgers")
+    seqs = {s["id"]: s for s in library.get("sequences") or []} if args.sequences else {}
+    rows = [m for m in _owner_rows(library, args) if "bad_footage" not in (m.get("what") or [])]
+    if args.order == "time":
+        rows.sort(key=_when)
+    else:
+        rows.sort(key=lambda m: -lib.score(m))
+    plan, missing, used_seqs = [], [], set()
+    for m in rows:
+        seq = (m.get("sequence") or {}).get("id")
+        if seq in used_seqs:
+            continue                            # its sequence is already in the reel
+        whole = _export_file(exports, f"seq-{seq}", args.source) if seq in seqs else None
+        clip = whole or _export_file(exports, m["id"], args.source)
+        if not clip:
+            missing.append(m["id"])
+            continue
+        if whole:
+            used_seqs.add(seq)
+        d = _describe(m, titles)
+        t = titles.get(m.get("outing") or "") or {}
+        group = t.get("title") or f'{d["sportName"]}, {m.get("day") or "undated"}'
+        if d["where"]:
+            group = f'{group} ({d["where"]})'
+        plan.append({**clip, "group": group if args.order == "time" else d["sportName"],
+                     "momentId": m["id"], "sequence": seq if whole else None,
+                     "day": m.get("day"), "outing": m.get("outing"), "stars": m.get("stars"),
+                     "tier": m["tier"].removeprefix("owner_"), "tags": d["tags"],
+                     "line": _line(m)})
+        if args.limit and len(plan) >= args.limit:
+            break
+    return plan, missing
+
+
+def cmd_reel(args) -> dict:
+    """Every exported highlight of a sport joined into one video. In time order (the
+    default) a chapter starts at each new outing, so each ski day reads as its own part;
+    a linked sequence (the park line and the crash after it) plays once, whole."""
+    library = _library(args.reports)
+    plan, missing = _reel_plan(library, args)
+    seconds = round(sum(c.get("durationS") or 0 for c in plan), 1)
+    days = Counter(c["group"] for c in plan)
+    summary = {"clips": len(plan), "seconds": seconds, "chapters": dict(days),
+               "keptButNotExported": len(missing),
+               "next": (f"run export --purpose {' '.join(args.purpose)} --sequences first: "
+                        f"{len(missing)} kept moments have no exported file")
+               if missing else None}
+    if args.dry_run or not plan:
+        return {**summary, "order": [c["line"] for c in plan],
+                **({"stopped": "nothing exported to put in a reel"} if not plan else {})}
+    profile = hm.ReelProfile(width=args.width, height=args.height, fps=args.fps,
+                             fade_s=args.fade_s, preset=args.preset, source=args.source)
+    out = Path(args.out).expanduser() if args.out else Path(args.reports) / FOLDER / "reels"
+    print(f"[library] reel: {len(plan)} clips, {seconds:.0f} s, {len(days)} chapters",
+          file=sys.stderr)
+    record = hm.compile_reel([{k: v for k, v in c.items() if k != "line"} for c in plan],
+                             out, profile)
+    folder = out / record["id"]
+    return {**summary, "reused": record["reused"], "seconds": record["durationS"],
+            "chapters": [f'{c["startMs"] // 60000}:{c["startMs"] // 1000 % 60:02d} {c["title"]}'
+                         for c in record["chapters"]],
+            "reel": str(folder / "reel.mp4"), "record": str(folder / "reel.json")}
+
+
 COMMANDS = {"build": cmd_build, "top": cmd_top, "page": cmd_page, "import-answers": cmd_import,
             "export": cmd_export, "showcase": cmd_showcase, "animals": cmd_animals,
             "adjust": cmd_adjust, "describe": cmd_describe, "conflicts": cmd_conflicts,
-            "settle": cmd_settle}
+            "settle": cmd_settle, "reel": cmd_reel}
 
 
 def parser() -> argparse.ArgumentParser:
@@ -928,6 +1016,30 @@ def parser() -> argparse.ArgumentParser:
             s.add_argument("--include-notes", action="store_true",
                            help="put your private review notes in highlights.json")
             s.add_argument("--out", type=Path, help="default: <reports>/highlight-library-v1/showcase")
+        if name == "reel":
+            s.add_argument("--ledgers", type=Path, help="for outing and trip titles (roster.json)")
+            s.add_argument("--sport", default="ski", help="default: ski")
+            s.add_argument("--purpose", nargs="+", default=["highlight"],
+                           choices=["highlight", "keep", "memory"],
+                           help="default: highlights only (starred best, or rated 4-5); "
+                                "add keep for every kept moment")
+            s.add_argument("--min-stars", type=float)
+            s.add_argument("--order", choices=["time", "best"], default="time",
+                           help="time: day by day as it happened (a chapter per outing); "
+                                "best: best first")
+            s.add_argument("--no-sequences", dest="sequences", action="store_false",
+                           help="use each highlight's own trim, not its whole linked sequence")
+            s.add_argument("--source", choices=["web", "master"], default="web",
+                           help="web: from the 1080p exports (default); master: full resolution")
+            s.add_argument("--width", type=int, default=1920)
+            s.add_argument("--height", type=int, default=1080)
+            s.add_argument("--fps", type=int, default=60)
+            s.add_argument("--fade-s", type=float, default=0.25,
+                           help="fade in and out at each join (0 for hard cuts)")
+            s.add_argument("--preset", default="veryfast")
+            s.add_argument("--limit", type=int)
+            s.add_argument("--out", type=Path, help="default: <reports>/highlight-library-v1/reels")
+            s.add_argument("--dry-run", action="store_true")
         if name == "import-answers":
             s.add_argument("--answers", type=Path, required=True)
     return p
