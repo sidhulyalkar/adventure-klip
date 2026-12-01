@@ -666,10 +666,14 @@ def cmd_showcase(args) -> dict:
     out = Path(args.out).expanduser() if args.out else Path(args.reports) / FOLDER / "showcase"
     titles = _titles(args.ledgers or Path(args.reports) / "owner-ledgers")
     seqs = {s["id"]: s for s in library.get("sequences") or []} if args.sequences else {}
+    if getattr(args, "require_complete", False) and args.sequences:
+        raise ValueError("complete publication requires exact moments, not expanded sequences")
     if args.purpose is None:
         args.purpose = ["highlight", "keep"] if args.by_animal else ["highlight"]
     if args.by_animal:
-        best = animals.best_by_animal(library, sport=args.sport or "snorkeling",
+        public_library = {**library, "moments": [m for m in library["moments"]
+                          if m["tier"] in ("owner_best", "owner_keep")]}
+        best = animals.best_by_animal(public_library, sport=args.sport or "snorkeling",
                                       per_animal=args.per_animal, purposes=tuple(args.purpose))
         candidates = [(m, a) for a, rows in best.items() for m in rows]
     else:
@@ -682,6 +686,18 @@ def cmd_showcase(args) -> dict:
             continue                     # the sequence already has a card (in this section)
         own = _read(exports / m["id"] / "export.json")
         whole = _read(exports / f'seq-{seq["id"]}' / "export.json") if seq else None
+        if getattr(args, "require_complete", False):
+            valid = own and all(own.get(k) == m.get(k) for k in ("sourceSha256", "startMs", "endMs"))
+            if valid:
+                for filename in ("web.mp4", "poster.jpg"):
+                    path = exports / m["id"] / filename
+                    info = own.get("files", {}).get(filename, {})
+                    if not path.is_file() or hm.file_sha256(path) != info.get("sha256"):
+                        valid = False
+                        break
+            if not valid:
+                stale.append(m["id"])
+                continue
         if not own and not whole:
             stale.append(m["id"])
             continue
@@ -694,6 +710,8 @@ def cmd_showcase(args) -> dict:
         rows.append((m, own, whole, seq, animal))
         if args.limit and not args.by_animal and len(rows) >= args.limit:
             break
+    if getattr(args, "require_complete", False) and stale:
+        raise ValueError(f"{len(set(stale))} missing or stale exact exports; no showcase written: {sorted(set(stale))}")
     media = out / "media"
     media.mkdir(parents=True, exist_ok=True)
     base = (args.base_url.rstrip("/") + "/") if args.base_url else "media/"
@@ -1122,7 +1140,9 @@ def parser() -> argparse.ArgumentParser:
             s.add_argument("--sport", help="only this sport")
             s.add_argument("--by-animal", action="store_true",
                            help="snorkeling: a section per animal with its best clips")
-            s.add_argument("--per-animal", type=int, default=3)
+            s.add_argument("--per-animal", type=int, default=0, help="0 includes every eligible encounter")
+            s.add_argument("--require-complete", action="store_true",
+                           help="refuse missing, stale or changed exact moment exports; use without sequences for publication")
             s.add_argument("--limit", type=int, default=12)
             s.add_argument("--per-sport", type=int)
             s.add_argument("--min-stars", type=float)
