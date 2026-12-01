@@ -1122,7 +1122,7 @@ def parser() -> argparse.ArgumentParser:
             s.add_argument("--sport", help="only this sport")
             s.add_argument("--by-animal", action="store_true",
                            help="snorkeling: a section per animal with its best clips")
-            s.add_argument("--per-animal", type=int, default=3)
+            s.add_argument("--per-animal", type=int, default=0, help="0 includes every eligible encounter")
             s.add_argument("--limit", type=int, default=12)
             s.add_argument("--per-sport", type=int)
             s.add_argument("--min-stars", type=float)
