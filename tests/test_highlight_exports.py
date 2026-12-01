@@ -472,3 +472,23 @@ def test_collection_sorts_kept_ski_moments_into_ticked_categories_and_keeps_cras
     assert doc["reel"]["chapters"][0]["title"].startswith("First chair")
     assert (out / "media" / "reel.mp4").is_file() and (out / "media" / "reel.jpg").is_file()
     assert len(list((reports / "highlight-library-v1" / "label-snapshots").glob("*.jsonl"))) == 2
+
+
+@needs_ffmpeg
+def test_reel_leaves_out_a_crash_on_its_own_but_keeps_one_inside_a_sequence(tmp_path, capsys):
+    cli = _cli()
+    reports, root = _two_ski_days(tmp_path)
+    (reports / "owner-ledgers" / "owner-pairs.jsonl").unlink()
+    _label(reports, A, 2000, 6000, "keep", 5, ["speed"])          # a line ...
+    _label(reports, A, 8000, 12000, "keep", 4, ["crash"])         # ... and its crash: linked
+    _label(reports, B, 5000, 9000, "keep", 5, ["crash"])          # a crash on its own
+    R = ["--reports", str(reports)]
+    assert cli.main(["build", *R]) == 0
+    assert cli.main(["export", *R, "--trusted-source-root", root, "--preset", "ultrafast",
+                     "--sequences"]) == 0
+    capsys.readouterr()
+    assert cli.main(["reel", *R, "--dry-run"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["clips"] == 1 and "[part 1/2]" in plan["order"][0]
+    assert cli.main(["reel", *R, "--dry-run", "--include-crashes"]) == 0
+    assert json.loads(capsys.readouterr().out)["clips"] == 2

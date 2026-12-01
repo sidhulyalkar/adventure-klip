@@ -876,6 +876,9 @@ def _reel_plan(library: dict, args) -> tuple[list[dict], list[str]]:
         if seq in used_seqs:
             continue                            # its sequence is already in the reel
         whole = _export_file(exports, f"seq-{seq}", args.source) if seq in seqs else None
+        if (not whole and not args.include_crashes
+                and set(m.get("what") or []) & site.FAILURE_TICKS):
+            continue        # a crash on its own belongs on the failures page, not the reel
         clip = whole or _export_file(exports, m["id"], args.source)
         if not clip:
             missing.append(m["id"])
@@ -900,7 +903,8 @@ def _reel_plan(library: dict, args) -> tuple[list[dict], list[str]]:
 def cmd_reel(args) -> dict:
     """Every exported highlight of a sport joined into one video. In time order (the
     default) a chapter starts at each new outing, so each ski day reads as its own part;
-    a linked sequence (the park line and the crash after it) plays once, whole."""
+    a linked sequence (the park line and the crash after it) plays once, whole. A crash on
+    its own stays out unless --include-crashes: it belongs on the site's failures page."""
     library = _library(args.reports)
     plan, missing = _reel_plan(library, args)
     seconds = round(sum(c.get("durationS") or 0 for c in plan), 1)
@@ -1144,6 +1148,9 @@ def parser() -> argparse.ArgumentParser:
                                 "best: best first")
             s.add_argument("--no-sequences", dest="sequences", action="store_false",
                            help="use each highlight's own trim, not its whole linked sequence")
+            s.add_argument("--include-crashes", action="store_true",
+                           help="also crashes on their own (by default only inside a linked "
+                                "sequence, e.g. the line before it)")
             s.add_argument("--source", choices=["web", "master"], default="web",
                            help="web: from the 1080p exports (default); master: full resolution")
             s.add_argument("--width", type=int, default=1920)
