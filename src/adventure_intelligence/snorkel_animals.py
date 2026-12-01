@@ -64,17 +64,20 @@ def guess(candidate: dict, result: dict | None) -> tuple[str | None, str]:
 
 
 def best_by_animal(library: dict, *, sport: str = "snorkeling", per_animal: int = 3,
-                   purposes=("highlight", "keep")) -> dict[str, list[dict]]:
+                   purposes=("highlight", "keep"), min_stars: float | None = None) -> dict[str, list[dict]]:
     """animal -> the owner's best moments showing it (by his ticks), best first. A moment that
-    shows two animals counts for both."""
+    shows two animals counts for both. per_animal=0 keeps every one; min_stars drops rated
+    moments below it (a starred best always stays)."""
     out: dict[str, list[dict]] = {}
     rows = [m for m in library["moments"] if m["tier"] in OWNER_TIERS
             and m.get("sport") == sport and not m["conflict"]
-            and m.get("purpose") in purposes and "bad_footage" not in (m.get("what") or [])]
+            and m.get("purpose") in purposes and "bad_footage" not in (m.get("what") or [])
+            and (not min_stars or m["tier"] == "owner_best" or (m.get("stars") or 0) >= min_stars)]
     for m in sorted(rows, key=pick_rank):
         for a in animals_of(m.get("what")):
-            if len(out.setdefault(a, [])) < per_animal:
-                out[a].append(m)
+            shown = out.setdefault(a, [])
+            if not per_animal or len(shown) < per_animal:
+                shown.append(m)
     return {a: out[a] for a in ORDER if out.get(a)}
 
 
