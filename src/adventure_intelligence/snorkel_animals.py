@@ -26,8 +26,15 @@ RAYS = ("manta_ray", "eagle_ray", "stingray")
 
 
 def animals_of(ticks) -> list[str]:
+    """The animals a moment shows, from the owner's ticks. "Another animal" counts as reef fish
+    only when no other animal is ticked: beside a shark it is more likely a remora or the
+    shark's company than a fish worth its own place."""
+    ticks = list(ticks or [])
+    named = [t for t in ticks if t in ANIMALS and t != "other_animal"]
     out = []
-    for t in ticks or []:
+    for t in ticks:
+        if t == "other_animal" and named:
+            continue
         a = ANIMALS.get(t)
         if a and a not in out:
             out.append(a)
