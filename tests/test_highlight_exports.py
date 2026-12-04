@@ -302,3 +302,193 @@ def test_showcase_keeps_the_trimmed_highlight_and_offers_its_full_sequence(tmp_p
     assert h["sequence"]["parts"] == 2 and abs(h["sequence"]["durationS"] - 14.0) < 0.3
     assert (out / "media" / h["sequence"]["video"].rsplit("/", 1)[-1]).is_file()
     assert "Full sequence" in (out / "index.html").read_text()
+
+
+def _portrait_silent(path: Path, seconds: int = 30) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                    f"testsrc2=size=720x1280:rate=30:duration={seconds}",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-y", str(path)], check=True)
+    return path
+
+
+def _two_ski_days(tmp_path: Path) -> tuple[Path, str]:
+    day1 = _video(tmp_path / "drive" / "DCIM" / "DJI_20260201100000_0001_D.MP4")
+    day2 = _portrait_silent(tmp_path / "drive" / "DCIM" / "DJI_20260203110000_0002_D.MP4", 90)
+    reports = tmp_path / "reports"
+    disc = reports / "discovery-001"
+    for sha, f in ((A, day1), (B, day2)):
+        (disc / sha).mkdir(parents=True)
+        (disc / sha / "source.json").write_text(json.dumps({"sizeBytes": f.stat().st_size}))
+    (disc / "sources.json").write_text(json.dumps(
+        [{"sourceSha256": A, "path": str(day1), "sport": "ski"},
+         {"sourceSha256": B, "path": str(day2), "sport": "ski"}]))
+    ledgers = reports / "owner-ledgers"
+    ledgers.mkdir()
+
+    def grid(i, clips, keep, best):
+        return json.dumps({"version": "klip-owner-grid-ledger-v1", "deckSha256": "d" * 64,
+                           "index": i, "clips": clips, "keep": keep, "best": best})
+    # Day 2 is listed first: the reel must still play day 1 first.
+    (ledgers / "owner-pairs.jsonl").write_text("\n".join([
+        grid(0, [{"sourceSha256": B, "startMs": 5000, "endMs": 9000},
+                 {"sourceSha256": B, "startMs": 80000, "endMs": 83000}], [0, 1], 0),
+        # Day 1: a best and the moment right after it, linked as one sequence.
+        grid(1, [{"sourceSha256": A, "startMs": 10000, "endMs": 16000},
+                 {"sourceSha256": A, "startMs": 20000, "endMs": 24000}], [0, 1], 0)]) + "\n")
+    (ledgers / "roster.json").write_text(json.dumps({
+        "version": "klip-outing-roster-v1", "status": "owner_confirmed",
+        "outings": [{"outing": "o1", "title": "First chair", "place": "Alta", "trip": "t1",
+                     "sources": [{"sourceSha256": A, "activity": "ski"}]},
+                    {"outing": "o2", "title": "Powder day", "place": "Alta", "trip": "t1",
+                     "sources": [{"sourceSha256": B, "activity": "ski"}]}],
+        "trips": {"t1": {"title": "Utah week"}}}))
+    return reports, str(tmp_path / "drive")
+
+
+@needs_ffmpeg
+def test_reel_joins_every_ski_highlight_day_by_day_with_a_chapter_per_day(tmp_path, capsys):
+    cli = _cli()
+    reports, root = _two_ski_days(tmp_path)
+    R = ["--reports", str(reports)]
+    assert cli.main(["build", *R]) == 0
+    capsys.readouterr()
+
+    # Nothing exported yet: the reel says what to run instead of making an empty video.
+    assert cli.main(["reel", *R, "--dry-run"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["clips"] == 0 and plan["keptButNotExported"] == 2 and "export" in plan["next"]
+
+    assert cli.main(["export", *R, "--trusted-source-root", root, "--preset", "ultrafast",
+                     "--purpose", "highlight", "--sequences"]) == 0
+    capsys.readouterr()
+    before = {p: p.read_bytes() for p in (reports / "highlight-library-v1" / "exports").rglob("*.mp4")}
+
+    out = tmp_path / "reels"
+    assert cli.main(["reel", *R, "--out", str(out), "--preset", "ultrafast", "--fps", "30"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    # Day 1's park line plays whole (10-24 s), then day 2's best (4 s); the plain keep on
+    # day 2 is not a highlight and stays out.
+    assert result["clips"] == 2 and result["keptButNotExported"] == 0
+    assert abs(result["seconds"] - 18.0) < 0.5
+    assert [c.split(" ", 1)[1] for c in result["chapters"]] == [
+        "First chair (Alta, Utah week)", "Powder day (Alta, Utah week)"]
+    reel = Path(result["reel"])
+    info = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-show_streams", "-show_chapters", "-show_format", "-of", "json",
+         str(reel)], capture_output=True, text=True).stdout)
+    video = next(s for s in info["streams"] if s["codec_type"] == "video")
+    assert (video["width"], video["height"]) == (1920, 1080)   # portrait day pillarboxed
+    assert any(s["codec_type"] == "audio" for s in info["streams"])  # silence where none
+    assert len(info["chapters"]) == 2 and abs(float(info["chapters"][1]["start_time"]) - 14) < 0.5
+    assert "location" not in json.dumps(info["format"].get("tags", {}))
+    record = json.loads(Path(result["record"]).read_text())
+    assert record["clips"][0]["sequence"] and record["clips"][1]["day"] == "2026-02-03"
+
+    # Same inputs: the reel is reused. Own trims only: a different reel, the old one kept.
+    assert cli.main(["reel", *R, "--out", str(out), "--preset", "ultrafast", "--fps", "30"]) == 0
+    assert json.loads(capsys.readouterr().out)["reused"] is True
+    assert cli.main(["reel", *R, "--out", str(out), "--preset", "ultrafast", "--fps", "30",
+                     "--no-sequences"]) == 0
+    trims = json.loads(capsys.readouterr().out)
+    assert abs(trims["seconds"] - 10.0) < 0.5 and trims["reel"] != result["reel"]
+    assert reel.is_file()
+    assert all(p.read_bytes() == b for p, b in before.items())   # exports only read
+
+
+def _label(reports: Path, sha: str, start: int, end: int, decision: str, stars, what: list[str]):
+    from adventure_intelligence import owner_labels
+    item = {"item": f"t:{sha[:4]}:{start}", "sourceSha256": sha, "startMs": start, "endMs": end,
+            "sport": "ski", "decision": decision, "what": what, "stars": stars,
+            "bestStartMs": None, "bestEndMs": None, "moreBefore": False, "moreAfter": False,
+            "note": "private note"}
+    owner_labels.append(reports, "highlight", deck="test", answers_sha256="e" * 64, items=[item])
+
+
+@needs_ffmpeg
+def test_collection_sorts_kept_ski_moments_into_ticked_categories_and_keeps_crashes_apart(
+        tmp_path, capsys):
+    cli = _cli()
+    reports, root = _two_ski_days(tmp_path)
+    (reports / "owner-ledgers" / "owner-pairs.jsonl").unlink()     # only the review ticks below
+    _label(reports, A, 2000, 6000, "keep", 5, ["speed", "jump"])  # best: a line ...
+    _label(reports, A, 8000, 12000, "keep", 3, ["jump", "crash"])  # ... and the crash after it
+    _label(reports, B, 5000, 9000, "keep", 4, ["powder", "trees", "nothing_special"])
+    _label(reports, B, 80000, 84000, "keep", 2, ["scenery"])       # a personal memory
+    _label(reports, B, 50000, 53000, "skip", None, ["lift_or_line"])
+    R = ["--reports", str(reports)]
+    assert cli.main(["build", *R]) == 0
+    capsys.readouterr()
+
+    # Labels are snapshotted even before anything is exported; the site part says what to run.
+    assert cli.main(["collection", *R, "--dry-run"]) == 0
+    dry = json.loads(capsys.readouterr().out)
+    assert dry["clips"] == 0 and dry["keptButNotExported"] == 3 and "export" in dry["next"]
+
+    assert cli.main(["export", *R, "--trusted-source-root", root, "--preset", "ultrafast",
+                     "--sequences"]) == 0
+    capsys.readouterr()
+    out = tmp_path / "site"
+    assert cli.main(["collection", *R, "--out", str(out)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result == {**result, "clips": 3, "failures": 1, "keptButNotExported": 0,
+                      "byCategory": {"speed": 1, "jump": 2, "powder": 1, "trees": 1}}
+    doc = json.loads((out / "collection.json").read_text())
+    assert doc["version"] == "klip-site-collection-v1"
+    assert doc["taxonomy"]["categories"][:4] == ["speed", "jump", "park", "halfpipe"]
+    assert "crash" not in doc["taxonomy"]["categories"] and doc["taxonomy"]["failure"] == ["crash"]
+    best, powder, crash = doc["clips"]                           # best first, then by rating
+    assert best["best"] and best["labels"] == ["speed", "jump"] and not best["failure"]
+    assert powder["labels"] == ["powder", "trees"] and powder["stars"] == 4
+    assert crash["failure"] and crash["labels"] == ["jump"] and crash["labelSource"] == "owner"
+    # The line and the crash are one linked sequence; both cards can play it whole.
+    assert best["sequence"]["id"] == crash["sequence"]["id"] and best["sequence"]["parts"] == 2
+    assert (best["title"], best["place"], best["trip"]) == ("First chair", "Alta", "Utah week")
+    assert [o["title"] for o in doc["outings"]] == ["First chair", "Powder day"]
+    for c in doc["clips"]:
+        assert (out / c["video"]).is_file() and (out / c["poster"]).is_file()
+    assert (out / best["sequence"]["video"]).is_file()
+    text = json.dumps(doc)
+    assert A not in text and B not in text and "DJI_" not in text and "private note" not in text
+
+    # The private label snapshot: same labels, same file; it carries what the site leaves out.
+    snaps = sorted((reports / "highlight-library-v1" / "label-snapshots").glob("*.jsonl"))
+    assert len(snaps) == 1 and snaps[0].name.startswith("ski-")
+    lines = [json.loads(x) for x in snaps[0].read_text().splitlines()]
+    assert {x["sourceSha256"] for x in lines} == {A, B} and all(x["evidence"] for x in lines)
+    card = json.loads(snaps[0].with_suffix("").with_suffix(".card.json").read_text())
+    assert card["moments"] == 3 and card["failures"] == 1 and card["outings"] == 2
+    assert doc["labelSnapshot"] == card["sha256"]
+
+    # Memories only on request; a reel can lead the page.
+    assert cli.main(["reel", *R, "--out", str(tmp_path / "reels"), "--preset", "ultrafast",
+                     "--fps", "30"]) == 0
+    reel_dir = Path(json.loads(capsys.readouterr().out)["reel"]).parent
+    assert cli.main(["collection", *R, "--out", str(out), "--purpose", "highlight", "keep",
+                     "memory", "--reel", str(reel_dir)]) == 0
+    again = json.loads(capsys.readouterr().out)
+    assert again["clips"] == 4
+    doc = json.loads((out / "collection.json").read_text())
+    assert doc["reel"]["chapters"][0]["title"].startswith("First chair")
+    assert (out / "media" / "reel.mp4").is_file() and (out / "media" / "reel.jpg").is_file()
+    assert len(list((reports / "highlight-library-v1" / "label-snapshots").glob("*.jsonl"))) == 2
+
+
+@needs_ffmpeg
+def test_reel_leaves_out_a_crash_on_its_own_but_keeps_one_inside_a_sequence(tmp_path, capsys):
+    cli = _cli()
+    reports, root = _two_ski_days(tmp_path)
+    (reports / "owner-ledgers" / "owner-pairs.jsonl").unlink()
+    _label(reports, A, 2000, 6000, "keep", 5, ["speed"])          # a line ...
+    _label(reports, A, 8000, 12000, "keep", 4, ["crash"])         # ... and its crash: linked
+    _label(reports, B, 5000, 9000, "keep", 5, ["crash"])          # a crash on its own
+    R = ["--reports", str(reports)]
+    assert cli.main(["build", *R]) == 0
+    assert cli.main(["export", *R, "--trusted-source-root", root, "--preset", "ultrafast",
+                     "--sequences"]) == 0
+    capsys.readouterr()
+    assert cli.main(["reel", *R, "--dry-run"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["clips"] == 1 and "[part 1/2]" in plan["order"][0]
+    assert cli.main(["reel", *R, "--dry-run", "--include-crashes"]) == 0
+    assert json.loads(capsys.readouterr().out)["clips"] == 2
