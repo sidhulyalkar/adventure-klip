@@ -537,9 +537,24 @@ def _selected(library: dict, args) -> list[dict]:
     return rows[:args.limit] if args.limit else rows
 
 
+def with_more(m: dict, more_ms: int) -> dict:
+    """The window to cut: the moment's own, widened by more_ms on each side the owner asked
+    "show more" for. An exact owner trim wins over "show more"; the library's window (and so
+    the moment id) never changes, only the cut does."""
+    want = m.get("wantMore") or {}
+    if m.get("windowBasis") == "owner_trim" or more_ms <= 0 or not (
+            want.get("before") or want.get("after")):
+        return m
+    start = max(0, m["startMs"] - (more_ms if want.get("before") else 0))
+    end = m["endMs"] + (more_ms if want.get("after") else 0)
+    return {**m, "startMs": start, "endMs": end,
+            "windowBasis": f'{m.get("windowBasis")}+more', "libraryWindow": [m["startMs"], m["endMs"]]}
+
+
 def cmd_export(args) -> dict:
     library = _library(args.reports)
-    chosen = _selected(library, args)
+    more_ms = int(args.more_s * 1000)
+    chosen = [with_more(m, more_ms) for m in _selected(library, args)]
     home = Path(args.reports) / FOLDER / "exports"
     if args.dry_run:
         return {"wouldExport": len(chosen), "seconds": round(sum(
@@ -581,8 +596,8 @@ def cmd_export(args) -> dict:
     for m in chosen:
         if m["id"] in done:
             index["exports"][m["id"]] = {k: m.get(k) for k in (
-                "sourceSha256", "startMs", "endMs", "windowBasis", "tier", "stars", "what",
-                "sport", "outing", "day", "file")}
+                "sourceSha256", "startMs", "endMs", "windowBasis", "libraryWindow", "tier",
+                "stars", "what", "sport", "outing", "day", "file") if k in m}
     _write(home / "index.json", index)
     return {"exported": len(done) - reused, "reused": reused, "sequences": len(seq_done),
             "failed": len(failed),
@@ -1153,6 +1168,9 @@ def parser() -> argparse.ArgumentParser:
                            help="only moments rated as these (default: every kept moment)")
             s.add_argument("--sequences", action="store_true",
                            help="also cut each sequence of linked moments as one file")
+            s.add_argument("--more-s", type=float, default=5.0,
+                           help="seconds added on each side you asked to see more of in "
+                                "review, unless you trimmed the clip exactly (default 5)")
             s.add_argument("--preset", default="veryfast",
                            help="x264 preset; slower is smaller at the same quality")
             s.add_argument("--dry-run", action="store_true")

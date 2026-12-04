@@ -525,3 +525,18 @@ def test_falls_get_their_own_private_reel_and_never_reach_the_highlights_or_the_
     # Opt-ins exist for a private version, never the default.
     assert cli.main(["reel", *R, "--dry-run", "--include-crashes", "--include-friends"]) == 0
     assert json.loads(capsys.readouterr().out)["clips"] == 2
+
+
+def test_export_widens_a_cut_where_the_owner_asked_to_see_more_but_never_past_a_trim():
+    cli = _cli()
+    m = {"id": "x", "startMs": 10_000, "endMs": 16_000, "windowBasis": "owner_judged",
+         "wantMore": {"before": False, "after": True}}
+    cut = cli.with_more(m, 5000)
+    assert (cut["startMs"], cut["endMs"]) == (10_000, 21_000)
+    assert cut["libraryWindow"] == [10_000, 16_000] and cut["id"] == "x"
+    assert m["endMs"] == 16_000                                   # the library is untouched
+    both = cli.with_more({**m, "startMs": 2000, "wantMore": {"before": True, "after": True}}, 5000)
+    assert (both["startMs"], both["endMs"]) == (0, 21_000)        # never before the file starts
+    assert cli.with_more({**m, "windowBasis": "owner_trim"}, 5000)["endMs"] == 16_000
+    assert cli.with_more({**m, "wantMore": {}}, 5000)["endMs"] == 16_000
+    assert cli.with_more(m, 0)["endMs"] == 16_000
