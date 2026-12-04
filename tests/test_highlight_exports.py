@@ -406,7 +406,7 @@ def _label(reports: Path, sha: str, start: int, end: int, decision: str, stars, 
 
 
 @needs_ffmpeg
-def test_collection_sorts_kept_ski_moments_into_ticked_categories_and_keeps_crashes_apart(
+def test_collection_sorts_kept_ski_moments_into_ticked_categories_and_holds_falls_back(
         tmp_path, capsys):
     cli = _cli()
     reports, root = _two_ski_days(tmp_path)
@@ -423,7 +423,8 @@ def test_collection_sorts_kept_ski_moments_into_ticked_categories_and_keeps_cras
     # Labels are snapshotted even before anything is exported; the site part says what to run.
     assert cli.main(["collection", *R, "--dry-run"]) == 0
     dry = json.loads(capsys.readouterr().out)
-    assert dry["clips"] == 0 and dry["keptButNotExported"] == 3 and "export" in dry["next"]
+    assert dry["clips"] == 0 and dry["keptButNotExported"] == 2 and "export" in dry["next"]
+    assert dry["heldBack"] == {"falls": 1, "friends": 0}
 
     assert cli.main(["export", *R, "--trusted-source-root", root, "--preset", "ultrafast",
                      "--sequences"]) == 0
@@ -431,23 +432,27 @@ def test_collection_sorts_kept_ski_moments_into_ticked_categories_and_keeps_cras
     out = tmp_path / "site"
     assert cli.main(["collection", *R, "--out", str(out)]) == 0
     result = json.loads(capsys.readouterr().out)
-    assert result == {**result, "clips": 3, "failures": 1, "keptButNotExported": 0,
-                      "byCategory": {"speed": 1, "jump": 2, "powder": 1, "trees": 1}}
+    # The fall is held back from the website; it lives in the private falls reel instead.
+    assert result == {**result, "clips": 2, "failures": 0, "keptButNotExported": 0,
+                      "heldBack": {"falls": 1, "friends": 0},
+                      "byCategory": {"speed": 1, "jump": 1, "powder": 1, "trees": 1}}
     doc = json.loads((out / "collection.json").read_text())
     assert doc["version"] == "klip-site-collection-v1"
     assert doc["taxonomy"]["categories"][:4] == ["speed", "jump", "park", "halfpipe"]
     assert "crash" not in doc["taxonomy"]["categories"] and doc["taxonomy"]["failure"] == ["crash"]
-    best, powder, crash = doc["clips"]                           # best first, then by rating
+    assert "friend" not in doc["taxonomy"]["categories"] and doc["taxonomy"]["private"] == ["friend"]
+    best, powder = doc["clips"]                                  # best first, then by rating
     assert best["best"] and best["labels"] == ["speed", "jump"] and not best["failure"]
     assert powder["labels"] == ["powder", "trees"] and powder["stars"] == 4
-    assert crash["failure"] and crash["labels"] == ["jump"] and crash["labelSource"] == "owner"
-    # The line and the crash are one linked sequence; both cards can play it whole.
-    assert best["sequence"]["id"] == crash["sequence"]["id"] and best["sequence"]["parts"] == 2
+    assert not any(c["failure"] for c in doc["clips"])
+    # The line and the fall are one linked sequence, so the line plays on its own trim: the
+    # whole sequence would carry the fall onto the page.
+    assert "sequence" not in best
     assert (best["title"], best["place"], best["trip"]) == ("First chair", "Alta", "Utah week")
     assert [o["title"] for o in doc["outings"]] == ["First chair", "Powder day"]
     for c in doc["clips"]:
         assert (out / c["video"]).is_file() and (out / c["poster"]).is_file()
-    assert (out / best["sequence"]["video"]).is_file()
+    assert not list((out / "media").glob("seq-*.mp4"))
     text = json.dumps(doc)
     assert A not in text and B not in text and "DJI_" not in text and "private note" not in text
 
@@ -458,6 +463,7 @@ def test_collection_sorts_kept_ski_moments_into_ticked_categories_and_keeps_cras
     assert {x["sourceSha256"] for x in lines} == {A, B} and all(x["evidence"] for x in lines)
     card = json.loads(snaps[0].with_suffix("").with_suffix(".card.json").read_text())
     assert card["moments"] == 3 and card["failures"] == 1 and card["outings"] == 2
+    assert card["version"] == "klip-owner-label-snapshot-v2"
     assert doc["labelSnapshot"] == card["sha256"]
 
     # Memories only on request; a reel can lead the page.
@@ -467,7 +473,7 @@ def test_collection_sorts_kept_ski_moments_into_ticked_categories_and_keeps_cras
     assert cli.main(["collection", *R, "--out", str(out), "--purpose", "highlight", "keep",
                      "memory", "--reel", str(reel_dir)]) == 0
     again = json.loads(capsys.readouterr().out)
-    assert again["clips"] == 4
+    assert again["clips"] == 3 and again["heldBack"]["falls"] == 1
     doc = json.loads((out / "collection.json").read_text())
     assert doc["reel"]["chapters"][0]["title"].startswith("First chair")
     assert (out / "media" / "reel.mp4").is_file() and (out / "media" / "reel.jpg").is_file()
@@ -475,20 +481,62 @@ def test_collection_sorts_kept_ski_moments_into_ticked_categories_and_keeps_cras
 
 
 @needs_ffmpeg
-def test_reel_leaves_out_a_crash_on_its_own_but_keeps_one_inside_a_sequence(tmp_path, capsys):
+def test_falls_get_their_own_private_reel_and_never_reach_the_highlights_or_the_site(
+        tmp_path, capsys):
     cli = _cli()
     reports, root = _two_ski_days(tmp_path)
     (reports / "owner-ledgers" / "owner-pairs.jsonl").unlink()
     _label(reports, A, 2000, 6000, "keep", 5, ["speed"])          # a line ...
-    _label(reports, A, 8000, 12000, "keep", 4, ["crash"])         # ... and its crash: linked
-    _label(reports, B, 5000, 9000, "keep", 5, ["crash"])          # a crash on its own
+    _label(reports, A, 8000, 12000, "keep", 4, ["crash"])         # ... and its fall: linked
+    _label(reports, B, 5000, 9000, "keep", 2, ["crash"])          # a fall on its own, rated low
+    _label(reports, B, 30000, 34000, "keep", 5, ["powder", "friend"])  # a friend in it
     R = ["--reports", str(reports)]
     assert cli.main(["build", *R]) == 0
     assert cli.main(["export", *R, "--trusted-source-root", root, "--preset", "ultrafast",
-                     "--sequences"]) == 0
+                     "--sequences", "--purpose", "highlight", "keep", "memory"]) == 0
     capsys.readouterr()
+
+    # Highlight reel: no falls, no friend moments; the line plays on its own trim.
     assert cli.main(["reel", *R, "--dry-run"]) == 0
     plan = json.loads(capsys.readouterr().out)
-    assert plan["clips"] == 1 and "[part 1/2]" in plan["order"][0]
-    assert cli.main(["reel", *R, "--dry-run", "--include-crashes"]) == 0
+    assert plan["kind"] == "highlights" and plan["clips"] == 1
+
+    # Falls reel: both falls whatever their rating, the linked one with its line, into its
+    # own folder.
+    assert cli.main(["reel", *R, "--dry-run", "--falls"]) == 0
+    falls = json.loads(capsys.readouterr().out)
+    assert falls["kind"] == "falls" and falls["clips"] == 2
+    assert any("[part" in line for line in falls["order"])
+    assert cli.main(["reel", *R, "--falls", "--preset", "ultrafast", "--fps", "30"]) == 0
+    made = json.loads(capsys.readouterr().out)
+    falls_dir = Path(made["reel"]).parent
+    assert falls_dir.parent.name == "falls-reels"
+
+    # The website refuses the falls reel, and holds the falls and the friend moment back.
+    out = tmp_path / "site"
+    assert cli.main(["collection", *R, "--out", str(out), "--reel", str(falls_dir)]) == 3
+    capsys.readouterr()
+    assert cli.main(["collection", *R, "--out", str(out)]) == 0
+    site = json.loads(capsys.readouterr().out)
+    assert site["clips"] == 1 and site["heldBack"] == {"falls": 1, "friends": 1}
+    doc = json.loads((out / "collection.json").read_text())
+    assert [c["labels"] for c in doc["clips"]] == [["speed"]]
+
+    # Opt-ins exist for a private version, never the default.
+    assert cli.main(["reel", *R, "--dry-run", "--include-crashes", "--include-friends"]) == 0
     assert json.loads(capsys.readouterr().out)["clips"] == 2
+
+
+def test_export_widens_a_cut_where_the_owner_asked_to_see_more_but_never_past_a_trim():
+    cli = _cli()
+    m = {"id": "x", "startMs": 10_000, "endMs": 16_000, "windowBasis": "owner_judged",
+         "wantMore": {"before": False, "after": True}}
+    cut = cli.with_more(m, 5000)
+    assert (cut["startMs"], cut["endMs"]) == (10_000, 21_000)
+    assert cut["libraryWindow"] == [10_000, 16_000] and cut["id"] == "x"
+    assert m["endMs"] == 16_000                                   # the library is untouched
+    both = cli.with_more({**m, "startMs": 2000, "wantMore": {"before": True, "after": True}}, 5000)
+    assert (both["startMs"], both["endMs"]) == (0, 21_000)        # never before the file starts
+    assert cli.with_more({**m, "windowBasis": "owner_trim"}, 5000)["endMs"] == 16_000
+    assert cli.with_more({**m, "wantMore": {}}, 5000)["endMs"] == 16_000
+    assert cli.with_more(m, 0)["endMs"] == 16_000
