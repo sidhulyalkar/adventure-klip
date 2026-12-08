@@ -685,7 +685,8 @@ def cmd_showcase(args) -> dict:
         args.purpose = ["highlight", "keep"] if args.by_animal else ["highlight"]
     if args.by_animal:
         best = animals.best_by_animal(library, sport=args.sport or "snorkeling",
-                                      per_animal=args.per_animal, purposes=tuple(args.purpose))
+                                      per_animal=args.per_animal, purposes=tuple(args.purpose),
+                                      min_stars=args.min_stars)
         candidates = [(m, a) for a, rows in best.items() for m in rows]
     else:
         candidates = [(m, None) for m in _owner_rows(library, args)]
@@ -1179,7 +1180,8 @@ def parser() -> argparse.ArgumentParser:
             s.add_argument("--sport", help="only this sport")
             s.add_argument("--by-animal", action="store_true",
                            help="snorkeling: a section per animal with its best clips")
-            s.add_argument("--per-animal", type=int, default=3)
+            s.add_argument("--per-animal", type=int, default=0,
+                           help="clips per animal, best first (default 0: every kept clip)")
             s.add_argument("--limit", type=int, default=12)
             s.add_argument("--per-sport", type=int)
             s.add_argument("--min-stars", type=float)
