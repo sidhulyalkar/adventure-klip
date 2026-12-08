@@ -264,3 +264,22 @@ def test_describe_adds_model_notes_and_species_facts_to_the_same_page(tmp_path, 
     assert cli.main(["import-answers", "--reports", str(reports), "--answers", str(f)]) == 0
     labels = review.owner_labels.load(reports, "highlight")
     assert labels[-1]["descriptionCheck"] == "partly" and labels[-1]["descriptionModel"]
+
+
+def test_every_kept_clip_of_an_animal_when_uncapped_and_a_star_floor():
+    labels = [_label(A, i * 20000, i * 20000 + 10000, stars=s, what=["shark"])
+              for i, s in enumerate([3, 5, 4, None, 4, 2])]
+    library = lib.build(lib.review_evidence(labels), CTX)
+    assert len(animals.best_by_animal(library, per_animal=2)["shark"]) == 2
+    every = animals.best_by_animal(library, per_animal=0)["shark"]
+    assert [m.get("stars") for m in every] == [5, 4, 4, 3, None]      # best first; 2 is a memory
+    assert every[0]["tier"] == "owner_best"
+    floor = animals.best_by_animal(library, per_animal=0, min_stars=4)["shark"]
+    assert [m.get("stars") for m in floor] == [5, 4, 4]
+
+
+def test_another_animal_beside_a_named_one_is_not_reef_fish():
+    assert animals.animals_of(["shark", "other_animal", "companion"]) == ["shark"]
+    assert animals.animals_of(["manta_ray", "other_animal"]) == ["manta_ray"]
+    assert animals.animals_of(["other_animal", "reef_or_scenery"]) == ["fish"]
+    assert animals.animals_of(["fish_school", "other_animal", "shark"]) == ["fish", "shark"]
