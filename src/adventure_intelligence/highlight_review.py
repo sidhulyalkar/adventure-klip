@@ -31,8 +31,10 @@ WHAT = {
     "snorkeling": ["manta_ray", "eagle_ray", "stingray", "shark", "sea_turtle", "octopus",
                    "dolphin", "eel", "needlefish", "fish_school", "other_animal", "companion", "reef_or_scenery",
                    "nothing_special", "bad_footage"],
-    "ski": ["speed", "jump", "powder", "trees", "steep", "friend", "full_run", "crash",
-            "scenery", "lift_or_line", "nothing_special", "bad_footage"],
+    # The order here is the order of the categories on the website (park and halfpipe were
+    # added for it; older answers simply lack them).
+    "ski": ["speed", "jump", "park", "halfpipe", "powder", "trees", "steep", "friend",
+            "full_run", "crash", "scenery", "lift_or_line", "nothing_special", "bad_footage"],
     # Any other or unlabelled activity (kayaking, biking, hiking, unknown...).
     "other": ["friend", "animal", "scenery", "speed", "jump", "crash", "funny",
               "nothing_special", "bad_footage"],
