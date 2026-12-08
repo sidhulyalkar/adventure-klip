@@ -341,12 +341,19 @@ def score(m: dict) -> float:
             + j.get("best", 0) * 3 + j.get("keep", 0) - j.get("skip", 0))
 
 
+OUTING_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}-\d+$")
+
+
 def build(evidence: list[dict], context: dict[str, dict]) -> dict:
     """context: sha -> {sport, outing, day, file, heldOut, tags} for display and grouping."""
     moments, excluded = [], []
     for m in merge_overlapping(cluster(evidence)):
         m.update({k: (context.get(m["sourceSha256"]) or {}).get(k)
                   for k in ("sport", "outing", "day", "file", "heldOut", "tags")})
+        if not m.get("day") and OUTING_DAY.match(m.get("outing") or ""):
+            # A file without a date in its name (renamed or edited) takes its outing's day,
+            # so it sorts and is titled with that day rather than as "undated".
+            m["day"], m["dayFrom"] = m["outing"][:10], "outing"
         (moments if m["tier"] else excluded).append(m)
     sequences = link_sequences(moments)
     rank = {t: i for i, t in enumerate(TIERS)}

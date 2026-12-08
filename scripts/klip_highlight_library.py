@@ -537,9 +537,24 @@ def _selected(library: dict, args) -> list[dict]:
     return rows[:args.limit] if args.limit else rows
 
 
+def with_more(m: dict, more_ms: int) -> dict:
+    """The window to cut: the moment's own, widened by more_ms on each side the owner asked
+    "show more" for. An exact owner trim wins over "show more"; the library's window (and so
+    the moment id) never changes, only the cut does."""
+    want = m.get("wantMore") or {}
+    if m.get("windowBasis") == "owner_trim" or more_ms <= 0 or not (
+            want.get("before") or want.get("after")):
+        return m
+    start = max(0, m["startMs"] - (more_ms if want.get("before") else 0))
+    end = m["endMs"] + (more_ms if want.get("after") else 0)
+    return {**m, "startMs": start, "endMs": end,
+            "windowBasis": f'{m.get("windowBasis")}+more', "libraryWindow": [m["startMs"], m["endMs"]]}
+
+
 def cmd_export(args) -> dict:
     library = _library(args.reports)
-    chosen = _selected(library, args)
+    more_ms = int(args.more_s * 1000)
+    chosen = [with_more(m, more_ms) for m in _selected(library, args)]
     home = Path(args.reports) / FOLDER / "exports"
     if args.dry_run:
         return {"wouldExport": len(chosen), "seconds": round(sum(
@@ -581,8 +596,8 @@ def cmd_export(args) -> dict:
     for m in chosen:
         if m["id"] in done:
             index["exports"][m["id"]] = {k: m.get(k) for k in (
-                "sourceSha256", "startMs", "endMs", "windowBasis", "tier", "stars", "what",
-                "sport", "outing", "day", "file")}
+                "sourceSha256", "startMs", "endMs", "windowBasis", "libraryWindow", "tier",
+                "stars", "what", "sport", "outing", "day", "file") if k in m}
     _write(home / "index.json", index)
     return {"exported": len(done) - reused, "reused": reused, "sequences": len(seq_done),
             "failed": len(failed),
@@ -866,7 +881,15 @@ def _reel_plan(library: dict, args) -> tuple[list[dict], list[str]]:
     exports = Path(args.reports) / FOLDER / "exports"
     titles = _titles(args.ledgers or Path(args.reports) / "owner-ledgers")
     seqs = {s["id"]: s for s in library.get("sequences") or []} if args.sequences else {}
+    by_id = {m["id"]: m for m in library["moments"]}
     rows = [m for m in _owner_rows(library, args) if "bad_footage" not in (m.get("what") or [])]
+    if args.falls:
+        # The falls reel: every kept fall, whatever its rating, with friends; a fall inside a
+        # linked sequence plays with the line before it. Private: never fed to the website.
+        rows = [m for m in rows if site.is_fall(m)]
+    else:
+        rows, _ = site.public(rows, include_falls=args.include_crashes,
+                              include_friends=args.include_friends)
     if args.order == "time":
         rows.sort(key=_when)
     else:
@@ -876,10 +899,12 @@ def _reel_plan(library: dict, args) -> tuple[list[dict], list[str]]:
         seq = (m.get("sequence") or {}).get("id")
         if seq in used_seqs:
             continue                            # its sequence is already in the reel
-        whole = _export_file(exports, f"seq-{seq}", args.source) if seq in seqs else None
-        if (not whole and not args.include_crashes
-                and set(m.get("what") or []) & site.FAILURE_TICKS):
-            continue        # a crash on its own belongs on the failures page, not the reel
+        allowed = seq in seqs and (args.falls or site.sequence_is_public(
+            seqs[seq], by_id, include_falls=args.include_crashes,
+            include_friends=args.include_friends))
+        # In the highlight reel a sequence plays whole only if none of its parts is a fall
+        # (or a friend moment): otherwise its other parts play on their own trims.
+        whole = _export_file(exports, f"seq-{seq}", args.source) if allowed else None
         clip = whole or _export_file(exports, m["id"], args.source)
         if not clip:
             missing.append(m["id"])
@@ -895,6 +920,7 @@ def _reel_plan(library: dict, args) -> tuple[list[dict], list[str]]:
                      "momentId": m["id"], "sequence": seq if whole else None,
                      "day": m.get("day"), "outing": m.get("outing"), "stars": m.get("stars"),
                      "tier": m["tier"].removeprefix("owner_"), "tags": d["tags"],
+                     "reelKind": "falls" if args.falls else "highlights",
                      "line": _line(m)})
         if args.limit and len(plan) >= args.limit:
             break
@@ -904,13 +930,20 @@ def _reel_plan(library: dict, args) -> tuple[list[dict], list[str]]:
 def cmd_reel(args) -> dict:
     """Every exported highlight of a sport joined into one video. In time order (the
     default) a chapter starts at each new outing, so each ski day reads as its own part;
-    a linked sequence (the park line and the crash after it) plays once, whole. A crash on
-    its own stays out unless --include-crashes: it belongs on the site's failures page."""
+    a linked sequence plays once, whole, when none of its parts is a fall.
+
+    Falls (a ticked crash) never go in the highlight reel, and neither do moments with a
+    friend in them: that reel can lead the public ski page. `--falls` makes the other reel:
+    every kept fall of the sport, whatever its rating, with the line before it when the two
+    are linked. It is written to falls-reels/, apart from the reels the website may use."""
+    if args.purpose is None:
+        args.purpose = ["highlight", "keep", "memory"] if args.falls else ["highlight"]
     library = _library(args.reports)
     plan, missing = _reel_plan(library, args)
     seconds = round(sum(c.get("durationS") or 0 for c in plan), 1)
     days = Counter(c["group"] for c in plan)
-    summary = {"clips": len(plan), "seconds": seconds, "chapters": dict(days),
+    summary = {"kind": "falls" if args.falls else "highlights",
+               "clips": len(plan), "seconds": seconds, "chapters": dict(days),
                "keptButNotExported": len(missing),
                "next": (f"run export --purpose {' '.join(args.purpose)} --sequences first: "
                         f"{len(missing)} kept moments have no exported file")
@@ -920,13 +953,15 @@ def cmd_reel(args) -> dict:
                 **({"stopped": "nothing exported to put in a reel"} if not plan else {})}
     profile = hm.ReelProfile(width=args.width, height=args.height, fps=args.fps,
                              fade_s=args.fade_s, preset=args.preset, source=args.source)
-    out = Path(args.out).expanduser() if args.out else Path(args.reports) / FOLDER / "reels"
-    print(f"[library] reel: {len(plan)} clips, {seconds:.0f} s, {len(days)} chapters",
+    default = "falls-reels" if args.falls else "reels"
+    out = Path(args.out).expanduser() if args.out else Path(args.reports) / FOLDER / default
+    print(f"[library] {'falls ' if args.falls else ''}reel: {len(plan)} clips, {seconds:.0f} s, {len(days)} chapters",
           file=sys.stderr)
     record = hm.compile_reel([{k: v for k, v in c.items() if k != "line"} for c in plan],
                              out, profile)
     folder = out / record["id"]
-    return {**summary, "reused": record["reused"], "seconds": record["durationS"],
+    return {**summary, "kind": "falls" if args.falls else "highlights",
+            "reused": record["reused"], "seconds": record["durationS"],
             "chapters": [f'{c["startMs"] // 60000}:{c["startMs"] // 1000 % 60:02d} {c["title"]}'
                          for c in record["chapters"]],
             "reel": str(folder / "reel.mp4"), "record": str(folder / "reel.json")}
@@ -944,14 +979,20 @@ def _poster_from(video: Path, dest: Path, at_s: float) -> None:
 
 
 def cmd_collection(args) -> dict:
-    """The website's view of one sport: every kept moment in the categories you ticked."""
+    """The website's view of one sport: every kept moment in the categories you ticked.
+    Falls and moments with a friend in them are held back (counted in heldBack) unless
+    --include-falls / --include-friends; the private label snapshot keeps them all."""
     library = _library(args.reports)
     reports = Path(args.reports)
     exports = reports / FOLDER / "exports"
     titles = _titles(args.ledgers or reports / "owner-ledgers")
     tax = site.taxonomy(review.what_for(args.sport))
-    rows = site.select(library, sport=args.sport, purposes=tuple(args.purpose))
-    snap = site.snapshot(rows, tax, sport=args.sport, library_version=library.get("version"))
+    labelled = site.select(library, sport=args.sport, purposes=tuple(args.purpose))
+    # The snapshot keeps every label, falls and friends included: it stays private.
+    snap = site.snapshot(labelled, tax, sport=args.sport, library_version=library.get("version"))
+    rows, held_back = site.public(labelled, include_falls=args.include_falls,
+                                  include_friends=args.include_friends)
+    by_id = {m["id"]: m for m in library["moments"]}
     snap_file = None if args.dry_run else site.write_snapshot(
         reports / FOLDER / "label-snapshots", snap)
     out = Path(args.out).expanduser() if args.out else reports / FOLDER / "site" / args.sport
@@ -965,7 +1006,10 @@ def cmd_collection(args) -> dict:
             continue
         labels, failure = site.labels_of(m, tax)
         seq_id = (m.get("sequence") or {}).get("id")
-        whole = _export_file(exports, f"seq-{seq_id}", "web") if seq_id in seqs else None
+        whole = (_export_file(exports, f"seq-{seq_id}", "web")
+                 if seq_id in seqs and site.sequence_is_public(
+                     seqs[seq_id], by_id, include_falls=args.include_falls,
+                     include_friends=args.include_friends) else None)
         record = _read(exports / m["id"] / "export.json") or {}
         web = record.get("files", {}).get("web.mp4", {})
         t = titles.get(m.get("outing") or "") or {}
@@ -997,12 +1041,22 @@ def cmd_collection(args) -> dict:
         rec = _read(reel_dir / "reel.json")
         if not rec or not (reel_dir / "reel.mp4").is_file():
             raise ValueError(f"no reel at {reel_dir}: run reel first and pass its folder")
+        for c in rec.get("clips") or []:
+            parts = (seqs.get(c.get("sequence")) or {}).get("members") or [c.get("momentId")]
+            for mid in parts:
+                m = by_id.get(mid) or {}
+                if c.get("reelKind") == "falls" or (site.is_fall(m) and not args.include_falls) \
+                        or (site.is_private(m) and not args.include_friends):
+                    raise ValueError(f"the reel at {reel_dir} contains a fall or a friend "
+                                     "moment; make the highlight reel with `reel` (not "
+                                     "--falls) for the website")
         reel = {"video": "media/reel.mp4", "poster": "media/reel.jpg",
                 "durationS": rec["durationS"], "width": rec["file"].get("width"),
                 "height": rec["file"].get("height"),
                 "chapters": [{"startS": round(c["startMs"] / 1000, 2), "title": c["title"]}
                              for c in rec["chapters"]]}
     summary = {"clips": len(clips), "failures": sum(c[0]["failure"] for c in clips),
+               "heldBack": held_back,
                "byCategory": dict(Counter(lab for c in clips for lab in c[0]["labels"])),
                "uncategorised": sum(1 for c in clips if not c[0]["labels"] and not c[0]["failure"]),
                "outings": len(outings), "keptButNotExported": len(missing),
@@ -1115,6 +1169,9 @@ def parser() -> argparse.ArgumentParser:
                            help="only moments rated as these (default: every kept moment)")
             s.add_argument("--sequences", action="store_true",
                            help="also cut each sequence of linked moments as one file")
+            s.add_argument("--more-s", type=float, default=5.0,
+                           help="seconds added on each side you asked to see more of in "
+                                "review, unless you trimmed the clip exactly (default 5)")
             s.add_argument("--preset", default="veryfast",
                            help="x264 preset; slower is smaller at the same quality")
             s.add_argument("--dry-run", action="store_true")
@@ -1140,10 +1197,14 @@ def parser() -> argparse.ArgumentParser:
         if name == "reel":
             s.add_argument("--ledgers", type=Path, help="for outing and trip titles (roster.json)")
             s.add_argument("--sport", default="ski", help="default: ski")
-            s.add_argument("--purpose", nargs="+", default=["highlight"],
+            s.add_argument("--purpose", nargs="+", default=None,
                            choices=["highlight", "keep", "memory"],
                            help="default: highlights only (starred best, or rated 4-5); "
-                                "add keep for every kept moment")
+                                "with --falls, every kept fall whatever its rating")
+            s.add_argument("--falls", action="store_true",
+                           help="the private falls reel: every kept crash, into falls-reels/")
+            s.add_argument("--include-friends", action="store_true",
+                           help="let moments with a friend in them into the highlight reel")
             s.add_argument("--min-stars", type=float)
             s.add_argument("--order", choices=["time", "best"], default="time",
                            help="time: day by day as it happened (a chapter per outing); "
@@ -1151,8 +1212,7 @@ def parser() -> argparse.ArgumentParser:
             s.add_argument("--no-sequences", dest="sequences", action="store_false",
                            help="use each highlight's own trim, not its whole linked sequence")
             s.add_argument("--include-crashes", action="store_true",
-                           help="also crashes on their own (by default only inside a linked "
-                                "sequence, e.g. the line before it)")
+                           help="mix falls into the highlight reel (not for the website)")
             s.add_argument("--source", choices=["web", "master"], default="web",
                            help="web: from the 1080p exports (default); master: full resolution")
             s.add_argument("--width", type=int, default=1920)
@@ -1172,6 +1232,11 @@ def parser() -> argparse.ArgumentParser:
                            help="default: highlights and kept moments; add memory to include "
                                 "moments you kept only as personal memories")
             s.add_argument("--reel", type=Path, help="a reel folder (from `reel`) to lead the page")
+            s.add_argument("--include-falls", action="store_true",
+                           help="put falls in the collection (default: held back)")
+            s.add_argument("--include-friends", action="store_true",
+                           help="put moments with a friend in them in the collection "
+                                "(default: held back)")
             s.add_argument("--include-notes", action="store_true",
                            help="put your private review notes in collection.json")
             s.add_argument("--out", type=Path,

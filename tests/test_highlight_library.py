@@ -242,3 +242,12 @@ def test_needlefish_is_a_snorkeling_tick_and_counts_as_reef_life():
     assert "needlefish" in review.what_for("snorkeling")
     assert "needlefish" in review.ANIMAL_WHAT
     assert animals.animals_of(["manta_ray", "needlefish"]) == ["manta_ray", "fish"]
+
+
+def test_a_file_without_a_date_takes_its_outings_day():
+    ev = [lib._ev(A, 0, 10000, "keep", "grid", "g1"), lib._ev(B, 0, 10000, "keep", "grid", "g2")]
+    got = {m["sourceSha256"]: m for m in lib.build(ev, {
+        A: {"sport": "ski", "outing": "2026-03-11-1", "file": "trees-to-halfpipe.MP4"},
+        B: {"sport": "ski", "outing": "o1", "day": None}})["moments"]}
+    assert (got[A]["day"], got[A]["dayFrom"]) == ("2026-03-11", "outing")
+    assert got[B]["day"] is None and "dayFrom" not in got[B]     # no date to take

@@ -213,20 +213,28 @@ clips (frames checked at 4 fps for people; none).
 ## Ski on the website, and the owner's organisation as a label set
 
 * **`reel --sport ski`** joins a sport's exported highlights into one video in the order they
-  happened, a chapter per outing (each ski day its own part). A linked sequence plays once,
-  whole; a crash on its own stays out (`--include-crashes` to bring it in), because the reel
-  leads the public ski page. Clips are letter/pillarboxed to one frame and frame rate (never
-  cropped), joined by stream copy, cached per clip; a reel is never overwritten.
-* **`collection --sport ski`** gathers every kept, settled ski moment (highlights and keeps;
-  memories only with `--purpose ... memory`) into `site/ski/collection.json` + `media/` for
-  sidhulyalkar.com (`sids-neural-net`, `scripts/import-klip-ski.py`, pages under
-  `/photography/ski`). Categories are exactly the owner's review ticks, in the review page's
-  order; a ticked crash makes a moment a failure, for the site's unlisted yard-sale page;
-  lift/line, nothing special and bad footage are never categories. Park and halfpipe were
-  added to the ski ticks for this; older answers lack them, so those categories fill as clips
-  are re-reviewed.
+  happened, a chapter per outing (each ski day its own part). It is the public highlight reel:
+  no falls and no moments with a friend in them. A linked sequence plays once, whole, only
+  when none of its parts is a fall or a friend moment; otherwise its other parts play on their
+  own trims. Clips are letter/pillarboxed to one frame and frame rate (never cropped), joined
+  by stream copy, cached per clip; a reel is never overwritten.
+* **`reel --sport ski --falls`** is the private falls reel: every kept fall (a ticked crash),
+  whatever its rating (highlight, keep and memory), friends included, with the line before it
+  when the two are linked. It goes to `falls-reels/`, apart from the reels the site may use.
+  Falls rated 1-2 are memories, so export them with `--purpose highlight keep memory`.
+* **Falls and friends never go public by default** (owner's decisions, 2026-12-02 and
+  2026-12-03). `collection` holds them back and reports how many in `heldBack`; it refuses a
+  reel that contains either. `--include-falls` / `--include-friends` exist for a private
+  build only. Friend is a private label, not a site category (taxonomy v2).
+* **`collection --sport ski`** gathers every kept, settled ski moment that may go public
+  (highlights and keeps; memories only with `--purpose ... memory`) into
+  `site/ski/collection.json` + `media/` for sidhulyalkar.com (`sids-neural-net`,
+  `scripts/import-klip-ski.py`, pages under `/photography/ski`). Categories are exactly the
+  owner's review ticks, in the review page's order; lift/line, nothing special, bad footage,
+  crash and friend are never categories. Park and halfpipe were added to the ski ticks for
+  this; older answers lack them, so those categories fill as clips are re-reviewed.
 * **Label snapshot.** Every `collection` run also freezes the same selection's owner labels
-  (source SHA, window, labels, failure, rating, purpose, sequence, the evidence behind each)
+  (source SHA, window, labels, failure, private labels, rating, purpose, sequence, the evidence behind each)
   under `label-snapshots/<sport>-<sha12>.jsonl` with a `.card.json` (counts per label and
   outing). The name is the content hash: the same labels reuse the file, and nothing earlier
   is rewritten. This is the training and evaluation set for any model meant to sort footage
